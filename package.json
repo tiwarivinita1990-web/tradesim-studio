@@ -1,0 +1,13 @@
+{
+  "name": "tradesim-studio",
+  "version": "1.0.0",
+  "description": "Options Payoff & Greeks Simulator, Strategy Backtester, Candle-Replay Paper Trading, CSV Trade Journal, and 2026 Indian F&O Risk Calculator.",
+  "scripts": {
+    "build": "node scripts/build-site.mjs",
+    "dev": "node scripts/dev-server.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "lightweight-charts": "^5.4.0"
+  }
+}

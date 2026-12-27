@@ -1,0 +1,609 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+const DIST = path.join(ROOT, 'dist');
+const BASE_URL = (process.env.SITE_URL || 'https://tradesim.studio').replace(/\/$/, '');
+
+function ensureDir(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+function copyFile(src, dest) {
+  ensureDir(path.dirname(dest));
+  fs.copyFileSync(src, dest);
+}
+
+function esc(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderLayout({ basePath, title, description, canonicalPath, activeNav, bodyContent }) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${esc(title)}</title>
+  <meta name="description" content="${esc(description)}">
+  <link rel="canonical" href="${esc(BASE_URL + canonicalPath)}">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231E3A8A'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='monospace' font-weight='700' font-size='13'%3ETS%3C/text%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="${basePath}assets/main.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="${basePath}index.html" class="brand">
+        <span class="brand-mark">TS</span>
+        <span>TradeSim Studio</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-link ${activeNav === 'terminal' ? 'is-active' : ''}" href="${basePath}index.html">Quant Terminal</a>
+        <a class="nav-link ${activeNav === 'bridge' ? 'is-active' : ''}" href="${basePath}broker-bridge/index.html">Broker WebSocket Plan</a>
+        <a class="nav-link ${activeNav === 'about' ? 'is-active' : ''}" href="${basePath}about/index.html">About</a>
+        <a class="nav-link ${activeNav === 'disclaimer' ? 'is-active' : ''}" href="${basePath}disclaimer/index.html">SEBI &amp; Risk Disclaimer</a>
+      </nav>
+      <div class="status-chip mono">Dec 2026 Lots &amp; STT Ready</div>
+    </div>
+  </header>
+
+  <main class="container">
+    ${bodyContent}
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div><strong>TradeSim Studio</strong> — Simulation, Backtesting, Trade Journal &amp; 2026 F&amp;O Risk Analytics. Educational software only — not SEBI investment advice.</div>
+      <div class="footer-links">
+        <a href="${basePath}index.html">Terminal</a>
+        <a href="${basePath}broker-bridge/index.html">Phase-2 Broker Architecture</a>
+        <a href="${basePath}privacy/index.html">Privacy</a>
+        <a href="${basePath}disclaimer/index.html">Disclaimer</a>
+        <a href="${basePath}sitemap.xml">Sitemap</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="${basePath}assets/vendor/lightweight-charts.standalone.production.js"></script>
+  <script src="${basePath}assets/js/core.js"></script>
+  <script src="${basePath}assets/js/options-sim.js"></script>
+  <script src="${basePath}assets/js/backtester.js"></script>
+  <script src="${basePath}assets/js/paper-trader.js"></script>
+  <script src="${basePath}assets/js/journal.js"></script>
+  <script src="${basePath}assets/js/risk-calc.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', function () {
+      if (!window.TradeSim) return;
+      window.TradeSim.initShell();
+      window.TradeSim.initOptionsSim();
+      window.TradeSim.initBacktester();
+      window.TradeSim.initPaperTrader();
+      window.TradeSim.initJournal();
+      window.TradeSim.initRiskCalculator();
+    });
+  </script>
+</body>
+</html>`;
+}
+
+function buildTerminalPage() {
+  const body = `
+    <section class="page-hero">
+      <h1 class="hero-title">Institutional-grade options payoff, backtesting, candle-replay &amp; trade journal — in one desk.</h1>
+      <p class="hero-subtitle">Built with updated December 2026 NSE/BSE lot sizes (NIFTY 65, BANKNIFTY 30, SENSEX 20/25) and post-Budget 2026 STT rates (0.15% Options, 0.05% Futures). Runs locally in your browser with zero paywalls.</p>
+    </section>
+
+    <div class="module-tabs" role="tablist" aria-label="Trading Modules">
+      <button type="button" class="module-tab-btn is-active" data-module-tab="options" id="tab-btn-options" role="tab" aria-selected="true">1. Options Payoff &amp; Greeks</button>
+      <button type="button" class="module-tab-btn" data-module-tab="backtest" id="tab-btn-backtest" role="tab" aria-selected="false">2. Strategy Backtester</button>
+      <button type="button" class="module-tab-btn" data-module-tab="paper" id="tab-btn-paper" role="tab" aria-selected="false">3. Bar-Replay Paper Trader</button>
+      <button type="button" class="module-tab-btn" data-module-tab="journal" id="tab-btn-journal" role="tab" aria-selected="false">4. CSV Trade Journal &amp; Leaks</button>
+      <button type="button" class="module-tab-btn" data-module-tab="risk" id="tab-btn-risk" role="tab" aria-selected="false">5. 2026 Charges &amp; Risk Sizer</button>
+    </div>
+
+    <div class="terminal-shell">
+      <!-- MODULE 1: OPTIONS PAYOFF & GREEKS -->
+      <section class="module-panel is-active" data-module-panel="options" id="panel-options">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Black-Scholes Options Strategy Payoff, POP% &amp; Greeks</h2>
+            <p class="panel-desc">Simulate multi-leg spreads with live T+0 target curve, Probability of Profit (POP), DTE decay, and IV shocks.</p>
+          </div>
+          <div class="preset-strip" style="margin:0;">
+            <button type="button" class="chip-btn is-active" data-opt-preset="iron-condor" id="opt-preset-ic">Iron Condor</button>
+            <button type="button" class="chip-btn" data-opt-preset="straddle" id="opt-preset-straddle">Short Straddle</button>
+            <button type="button" class="chip-btn" data-opt-preset="bull-call" id="opt-preset-bullcall">Bull Call Spread</button>
+            <button type="button" class="chip-btn" data-opt-preset="strangle" id="opt-preset-strangle">Long Strangle</button>
+          </div>
+        </div>
+
+        <div class="split-grid">
+          <div class="well">
+            <div class="controls-grid">
+              <div class="field">
+                <label for="opt-index">Underlying Index (Dec 2026 Lots)</label>
+                <select id="opt-index" class="select">
+                  <option value="NIFTY">NIFTY 50 (Lot: 65)</option>
+                  <option value="BANKNIFTY">BANK NIFTY (Lot: 30)</option>
+                  <option value="FINNIFTY">FIN NIFTY (Lot: 60)</option>
+                  <option value="SENSEX_DEC">SENSEX Dec 2026 (Lot: 20)</option>
+                  <option value="SENSEX_JAN27">SENSEX Jan 2027+ (Lot: 25)</option>
+                  <option value="MIDCPNIFTY">MIDCAP NIFTY (Lot: 120)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="opt-spot">Current Spot Price</label>
+                <input id="opt-spot" class="input mono" type="number" value="25500">
+              </div>
+              <div class="field">
+                <label for="opt-dte">Days to Expiry: <span id="opt-dte-val" class="mono">6 DTE</span></label>
+                <input id="opt-dte" type="range" min="0" max="30" value="6">
+              </div>
+              <div class="field">
+                <label for="opt-iv-shift">IV Shift: <span id="opt-iv-val" class="mono">+0%</span></label>
+                <input id="opt-iv-shift" type="range" min="-10" max="15" step="0.5" value="0">
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;">
+              <span style="font-size:12px;font-weight:700;color:var(--ink-secondary);">Strategy Legs (Side • Type • Strike • Lots • Entry)</span>
+              <button id="opt-add-leg" type="button" class="btn btn-secondary btn-sm">+ Add Leg</button>
+            </div>
+            <div id="opt-legs-wrap" class="leg-list"></div>
+          </div>
+
+          <div>
+            <div class="kpi-grid five">
+              <div class="kpi-box"><span class="kpi-label">Max Profit</span><span id="opt-max-profit" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Max Loss</span><span id="opt-max-loss" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Prob. of Profit</span><span id="opt-pop" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Breakeven(s)</span><span id="opt-breakeven" class="kpi-val" style="font-size:13px;">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Greeks (Spot)</span><span id="opt-net-greeks" class="kpi-val" style="font-size:12.5px;">—</span></div>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="opt-payoff-canvas" class="payoff-canvas"></canvas>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODULE 2: STRATEGY BACKTESTER -->
+      <section class="module-panel" data-module-panel="backtest" id="panel-backtest">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Rule-Based Strategy Backtester &amp; Equity Curve</h2>
+            <p class="panel-desc">Test EMA Crossover, SuperTrend, RSI Mean Reversion, or Opening Range Breakout (ORB) with post-April 2026 brokerage &amp; STT.</p>
+          </div>
+          <div class="btn-row" style="margin:0;">
+            <button id="bt-run-btn" type="button" class="btn btn-primary">Run Backtest</button>
+            <button id="bt-export-btn" type="button" class="btn btn-secondary">Export Trade CSV</button>
+          </div>
+        </div>
+
+        <div class="split-grid">
+          <div class="well">
+            <div class="controls-grid">
+              <div class="field full">
+                <label for="bt-dataset">Built-in Historical Dataset</label>
+                <select id="bt-dataset" class="select">
+                  <option value="NIFTY_5M">NIFTY 50 — 5-Min Intraday (15 Sessions)</option>
+                  <option value="BANKNIFTY_5M">BANK NIFTY — 5-Min Intraday (15 Sessions)</option>
+                  <option value="NIFTY_DAILY">NIFTY 50 — Daily Swing (220 Trading Days)</option>
+                </select>
+              </div>
+              <div class="field full">
+                <label for="bt-csv-input">Or Upload Custom OHLCV CSV (date,open,high,low,close)</label>
+                <input id="bt-csv-input" class="input" type="file" accept=".csv,text/csv">
+              </div>
+              <div class="field full">
+                <label for="bt-strategy">Algorithmic Strategy</label>
+                <select id="bt-strategy" class="select">
+                  <option value="ema">EMA Crossover (Trend Following)</option>
+                  <option value="supertrend">SuperTrend ATR Breakout</option>
+                  <option value="orb">Opening Range Breakout (ORB Intraday)</option>
+                  <option value="rsi">RSI Mean Reversion</option>
+                </select>
+              </div>
+              <div class="field">
+                <label id="bt-p1-label" for="bt-p1">Fast EMA Period</label>
+                <input id="bt-p1" class="input mono" type="number" value="9">
+              </div>
+              <div class="field">
+                <label id="bt-p2-label" for="bt-p2">Slow EMA Period</label>
+                <input id="bt-p2" class="input mono" type="number" value="21">
+              </div>
+              <div class="field">
+                <label for="bt-qty">Quantity (Units)</label>
+                <input id="bt-qty" class="input mono" type="number" value="65">
+              </div>
+              <div class="field">
+                <label for="bt-capital">Starting Capital (₹)</label>
+                <input id="bt-capital" class="input mono" type="number" value="500000">
+              </div>
+              <div class="field">
+                <label for="bt-sl">Stop-Loss (Pts, 0=Off)</label>
+                <input id="bt-sl" class="input mono" type="number" value="45">
+              </div>
+              <div class="field">
+                <label for="bt-tp">Target (Pts, 0=Off)</label>
+                <input id="bt-tp" class="input mono" type="number" value="90">
+              </div>
+              <div class="field full">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                  <input id="bt-charges" type="checkbox" checked style="width:16px;height:16px;accent-color:var(--accent);">
+                  <span>Deduct Realistic 2026 Brokerage, STT &amp; Slippage</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="kpi-grid five">
+              <div class="kpi-box"><span class="kpi-label">Net P&amp;L</span><span id="bt-kpi-pnl" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Win Rate</span><span id="bt-kpi-win" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Profit Factor</span><span id="bt-kpi-pf" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Max Drawdown</span><span id="bt-kpi-dd" class="kpi-val" style="font-size:13px;">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Expectancy</span><span id="bt-kpi-exp" class="kpi-val">—</span></div>
+            </div>
+            <div class="chart-wrap">
+              <div id="bt-candle-chart" class="chart-box"></div>
+            </div>
+            <div class="chart-wrap" style="margin-top:10px;">
+              <div id="bt-equity-chart" class="chart-box compact"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-wrap" style="margin-top:16px;">
+          <table class="data-table">
+            <thead>
+              <tr><th>#</th><th>Side</th><th>Entry Time</th><th class="num">Entry</th><th class="num">Exit</th><th>Reason</th><th class="num">Charges</th><th class="num">Net P&amp;L</th></tr>
+            </thead>
+            <tbody id="bt-ledger-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- MODULE 3: BAR-REPLAY PAPER TRADER -->
+      <section class="module-panel" data-module-panel="paper" id="panel-paper">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Candle-by-Candle Market Replay &amp; Paper Trading Desk</h2>
+            <p class="panel-desc">Practice price action after market hours or on weekends with virtual ₹5,00,000, auto SL/Target triggers, and persistent history.</p>
+          </div>
+          <div id="pp-bar-readout" class="status-chip mono">Bar 61</div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-box"><span class="kpi-label">Paper Account Equity</span><span id="pp-kpi-capital" class="kpi-val">₹5,00,000</span></div>
+          <div class="kpi-box"><span class="kpi-label">Realized P&amp;L</span><span id="pp-kpi-realized" class="kpi-val">₹0</span></div>
+          <div class="kpi-box"><span class="kpi-label">Live MTM</span><span id="pp-kpi-mtm" class="kpi-val">₹0</span></div>
+          <div class="kpi-box"><span class="kpi-label">Open Position</span><span id="pp-kpi-pos" class="kpi-val" style="font-size:13.5px;">FLAT</span></div>
+        </div>
+
+        <div class="split-grid">
+          <div class="well">
+            <div class="controls-grid">
+              <div class="field full">
+                <label for="pp-dataset">Market Replay Feed</label>
+                <select id="pp-dataset" class="select">
+                  <option value="NIFTY_5M">NIFTY 50 — 5-Min Sessions</option>
+                  <option value="BANKNIFTY_5M">BANK NIFTY — 5-Min Sessions</option>
+                  <option value="NIFTY_DAILY">NIFTY 50 — Daily Swing</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pp-qty">Order Qty</label>
+                <input id="pp-qty" class="input mono" type="number" value="65">
+              </div>
+              <div class="field">
+                <label for="pp-sl">Auto SL (Pts, 0=None)</label>
+                <input id="pp-sl" class="input mono" type="number" value="35">
+              </div>
+              <div class="field full">
+                <label for="pp-tp">Auto Target (Pts, 0=None)</label>
+                <input id="pp-tp" class="input mono" type="number" value="70">
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button id="pp-buy-btn" type="button" class="btn btn-bull">Buy / Long</button>
+              <button id="pp-sell-btn" type="button" class="btn btn-bear">Sell / Short</button>
+              <button id="pp-flat-btn" type="button" class="btn btn-secondary" disabled>Exit Position</button>
+            </div>
+
+            <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;">
+
+            <div class="field">
+              <label for="pp-slider">Replay Timeline Scrub</label>
+              <input id="pp-slider" type="range" min="10" max="449" value="60">
+            </div>
+
+            <div class="btn-row">
+              <button id="pp-step-btn" type="button" class="btn btn-primary">+1 Candle</button>
+              <button id="pp-step5-btn" type="button" class="btn btn-secondary">+5 Candles</button>
+              <button id="pp-play-btn" type="button" class="btn btn-secondary">Play Replay</button>
+              <button id="pp-reset-btn" type="button" class="btn btn-secondary">Reset</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="chart-wrap">
+              <div id="pp-candle-chart" class="chart-box"></div>
+            </div>
+            <div class="table-wrap" style="margin-top:12px;">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Side</th><th>Qty</th><th class="num">Entry</th><th class="num">Exit</th><th>Reason</th><th class="num">Net P&amp;L</th></tr>
+                </thead>
+                <tbody id="pp-log-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODULE 4: CSV TRADEBOOK JOURNAL -->
+      <section class="module-panel" data-module-panel="journal" id="panel-journal">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Automated CSV Tradebook Journal &amp; Mistake Detector</h2>
+            <p class="panel-desc">Upload Zerodha/Dhan/Generic tradebook CSV to uncover time-of-day leaks, expiry-day overtrading, and your true expectancy.</p>
+          </div>
+          <button id="jrn-sample-btn" type="button" class="btn btn-secondary">Reload 50-Trade Sample</button>
+        </div>
+
+        <div class="split-grid">
+          <div class="well">
+            <div class="dropzone">
+              <input id="jrn-csv-input" type="file" accept=".csv,text/csv" aria-label="Upload broker tradebook CSV">
+              <strong style="display:block;margin-bottom:4px;">Drop Broker Tradebook CSV Here</strong>
+              <span style="font-size:12.5px;color:var(--ink-muted);">Supports Zerodha Kite tradebook (<code>trade_date, order_execution_time, symbol, trade_type, quantity, price</code>) or simple <code>date, pnl</code> CSV — 100% browser-only.</span>
+            </div>
+
+            <h3 style="margin:16px 0 6px;font-size:14px;font-weight:800;">Behavioral Mistake Diagnostics</h3>
+            <div id="jrn-insights" class="insight-list"></div>
+          </div>
+
+          <div>
+            <div class="kpi-grid">
+              <div class="kpi-box"><span class="kpi-label">Net P&amp;L</span><span id="jrn-kpi-pnl" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Win Rate</span><span id="jrn-kpi-win" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Expectancy</span><span id="jrn-kpi-exp" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Best Day</span><span id="jrn-kpi-bestday" class="kpi-val" style="font-size:13px;">—</span></div>
+            </div>
+            <div class="chart-wrap">
+              <div id="jrn-equity-chart" class="chart-box compact"></div>
+            </div>
+            <h3 style="margin:14px 0 8px;font-size:14px;font-weight:800;">Daily P&amp;L Calendar Heatmap</h3>
+            <div id="jrn-calendar" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODULE 5: 2026 CHARGES & RISK SIZER -->
+      <section class="module-panel" data-module-panel="risk" id="panel-risk">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Post-April 2026 F&amp;O Charges, STT &amp; Risk Kill-Switch Sizer</h2>
+            <p class="panel-desc">Updated for Finance Act 2026 STT rates (Options 0.15%, Futures 0.05%) and exact December 2026 index lot sizes.</p>
+          </div>
+        </div>
+
+        <div class="split-grid equal">
+          <div class="well">
+            <h3 style="margin:0 0 10px;font-size:15px;font-weight:800;">Brokerage, STT &amp; Breakeven Calculator</h3>
+            <div class="controls-grid">
+              <div class="field full">
+                <label for="rk-segment">Segment</label>
+                <select id="rk-segment" class="select">
+                  <option value="options">F&amp;O Options (0.15% Sell STT • Budget 2026)</option>
+                  <option value="futures">F&amp;O Futures (0.05% Sell STT • Budget 2026)</option>
+                  <option value="intraday">Equity Intraday (0.025% Sell STT)</option>
+                  <option value="delivery">Equity Delivery (0.1% Buy+Sell STT)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="rk-buy">Buy Price (₹)</label>
+                <input id="rk-buy" class="input mono" type="number" step="0.05" value="120">
+              </div>
+              <div class="field">
+                <label for="rk-sell">Sell Price (₹)</label>
+                <input id="rk-sell" class="input mono" type="number" step="0.05" value="145">
+              </div>
+              <div class="field">
+                <label for="rk-qty">Quantity (e.g. 65 = 1 Nifty Lot)</label>
+                <input id="rk-qty" class="input mono" type="number" value="65">
+              </div>
+              <div class="field">
+                <label for="rk-brok">Brokerage / Executed Order (₹)</label>
+                <input id="rk-brok" class="input mono" type="number" value="20">
+              </div>
+            </div>
+
+            <div class="kpi-grid" style="margin-top:14px;">
+              <div class="kpi-box"><span class="kpi-label">Gross P&amp;L</span><span id="rk-gross" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Total Tax/Charges</span><span id="rk-charges" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Net Profit</span><span id="rk-net" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Breakeven Move</span><span id="rk-be" class="kpi-val">—</span></div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <tbody id="rk-breakdown-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="well">
+            <h3 style="margin:0 0 10px;font-size:15px;font-weight:800;">Position Sizer &amp; MTM Kill-Switch Planner</h3>
+            <div class="controls-grid">
+              <div class="field">
+                <label for="ps-capital">Trading Capital (₹)</label>
+                <input id="ps-capital" class="input mono" type="number" value="500000">
+              </div>
+              <div class="field">
+                <label for="ps-index">Index Lot Reference</label>
+                <select id="ps-index" class="select">
+                  <option value="NIFTY">NIFTY (65/lot)</option>
+                  <option value="BANKNIFTY">BANKNIFTY (30/lot)</option>
+                  <option value="FINNIFTY">FINNIFTY (60/lot)</option>
+                  <option value="SENSEX_DEC">SENSEX Dec 2026 (20/lot)</option>
+                  <option value="SENSEX_JAN27">SENSEX Jan 2027+ (25/lot)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ps-risk-pct">Max Risk Per Trade (%)</label>
+                <input id="ps-risk-pct" class="input mono" type="number" step="0.25" value="1">
+              </div>
+              <div class="field">
+                <label for="ps-daily-pct">Daily Max Loss Kill-Switch (%)</label>
+                <input id="ps-daily-pct" class="input mono" type="number" step="0.5" value="2.5">
+              </div>
+              <div class="field full">
+                <label for="ps-sl-pts">Stop-Loss Distance (Points)</label>
+                <input id="ps-sl-pts" class="input mono" type="number" value="25">
+              </div>
+            </div>
+
+            <div class="kpi-grid" style="margin-top:14px;">
+              <div class="kpi-box"><span class="kpi-label">Risk / Trade</span><span id="ps-max-trade-loss" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Max Safe Size</span><span id="ps-max-lots" class="kpi-val" style="font-size:13.5px;">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Daily Kill-Switch</span><span id="ps-kill-switch" class="kpi-val val-bear">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Max Losses/Day</span><span id="ps-max-trades" class="kpi-val" style="font-size:13.5px;">—</span></div>
+            </div>
+
+            <div class="insight-card is-warn" style="margin-top:12px;">
+              <strong>Phase-2 Automation Ready:</strong> Ready to plug into your own Zerodha / Dhan / Upstox / Fyers API via a Static-IP Python FastAPI Bridge compliant with SEBI's April 1, 2026 Retail Algo guidelines.
+              <a href="broker-bridge/index.html" style="text-decoration:underline;font-weight:700;color:var(--accent);">View Broker WebSocket Blueprint →</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  `;
+
+  return renderLayout({
+    basePath: './',
+    title: 'TradeSim Studio — Options Payoff, Strategy Backtester, Paper Replay & Trade Journal',
+    description: 'World-class browser trading workstation: Black-Scholes Options Payoff & POP%, Multi-Strategy Backtester, Bar-Replay Paper Trading, CSV Mistake Detector & 2026 F&O Charges Calculator.',
+    canonicalPath: '/',
+    activeNav: 'terminal',
+    bodyContent: body
+  });
+}
+
+function buildInfoPage({ slug, title, description, activeNav, bodyHtml }) {
+  return renderLayout({
+    basePath: '../',
+    title: `${title} — TradeSim Studio`,
+    description,
+    canonicalPath: `/${slug}/`,
+    activeNav,
+    bodyContent: `
+      <section class="page-hero">
+        <h1 class="hero-title">${esc(title)}</h1>
+        <p class="hero-subtitle">${esc(description)}</p>
+      </section>
+      <div class="info-card">
+        ${bodyHtml}
+      </div>
+    `
+  });
+}
+
+function buildSite() {
+  fs.rmSync(DIST, { recursive: true, force: true });
+  ensureDir(DIST);
+
+  copyFile(path.join(ROOT, 'src/styles/main.css'), path.join(DIST, 'assets/main.css'));
+  for (const jsFile of ['core.js', 'options-sim.js', 'backtester.js', 'paper-trader.js', 'journal.js', 'risk-calc.js']) {
+    copyFile(path.join(ROOT, 'src/js', jsFile), path.join(DIST, 'assets/js', jsFile));
+  }
+  copyFile(
+    path.join(ROOT, 'node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js'),
+    path.join(DIST, 'assets/vendor/lightweight-charts.standalone.production.js')
+  );
+
+  fs.writeFileSync(path.join(DIST, 'index.html'), buildTerminalPage());
+
+  const pages = [
+    {
+      slug: 'broker-bridge',
+      activeNav: 'bridge',
+      title: 'Phase-2 Architecture: BYO Broker WebSocket & Easy Order Terminal',
+      description: 'How TradeSim Studio connects to Zerodha Kite, DhanHQ, Upstox, or Fyers under SEBI April 2026 retail algo rules.',
+      bodyHtml: `
+        <h2>1. Why Phase-2 Runs via BYO Broker Key + Static IP</h2>
+        <p>Under SEBI's retail algorithmic trading framework (mandatory from <strong>1 April 2026</strong>), automated or API-triggered broker orders must pass through a SEBI-registered broker with daily 2FA login, whitelisted <strong>Static IP</strong>, and exchange Algo ID tagging. Additionally, NSE/BSE real-time prices cannot be redistributed publicly without an authorized exchange data vendor license.</p>
+        <h2>2. Recommended Self-Hosted / Cloud Bridge Stack</h2>
+        <ul>
+          <li><strong>Connector Backend:</strong> Python FastAPI + WebSocket relay running on a Static-IP VPS or Cloud Run static egress IP.</li>
+          <li><strong>Supported Broker Adapters:</strong> Zerodha Kite Connect, DhanHQ Data/Trade API, Upstox API v2, FYERS API v3.</li>
+          <li><strong>Easy Order Punching Features:</strong> 1-click Straddle/Iron Condor Basket entry, instant SL-to-Cost, Trailing SL, and Automated Daily MTM Kill-Switch.</li>
+        </ul>
+      `
+    },
+    {
+      slug: 'about',
+      activeNav: 'about',
+      title: 'About TradeSim Studio',
+      description: 'Zero-paywall options simulation, algorithmic backtesting, and trader psychology diagnostics built for retail discipline.',
+      bodyHtml: `
+        <h2>Built to Compete with Paid Trading Suites</h2>
+        <p>Retail traders often pay multiple subscriptions across separate tools for payoff charts, historical backtesting, bar replay, and CSV trade journaling. TradeSim Studio unifies all five workflows into a fast, transparent, browser-first desk.</p>
+      `
+    },
+    {
+      slug: 'privacy',
+      activeNav: 'privacy',
+      title: 'Privacy Policy',
+      description: 'Your broker CSV tradebooks and paper trading data never leave your browser in Phase 1.',
+      bodyHtml: `
+        <h2>Zero Server Storage for Tradebooks</h2>
+        <p>All CSV tradebook files, OHLCV datasets, and strategy simulations execute locally inside browser JavaScript memory. Paper trading balances persist only in your own browser <code>localStorage</code>.</p>
+      `
+    },
+    {
+      slug: 'disclaimer',
+      activeNav: 'disclaimer',
+      title: 'SEBI & Financial Risk Disclaimer',
+      description: 'Educational simulation software notice — no stock tips, investment advice, or guaranteed returns.',
+      bodyHtml: `
+        <h2>Important Disclosure</h2>
+        <p>TradeSim Studio is strictly an educational financial calculator, backtesting, and simulation software platform. We are <strong>not</strong> a SEBI-registered Investment Adviser or Research Analyst, and nothing in this application constitutes buy/sell recommendations. Derivatives (F&amp;O) trading carries substantial risk of capital loss. Always verify exact live lot sizes, margins, and statutory taxes directly with your SEBI-registered broker before placing live market orders.</p>
+      `
+    }
+  ];
+
+  for (const p of pages) {
+    ensureDir(path.join(DIST, p.slug));
+    fs.writeFileSync(path.join(DIST, p.slug, 'index.html'), buildInfoPage(p));
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>${BASE_URL}/</loc><lastmod>${today}</lastmod><priority>1.0</priority></url>
+  <url><loc>${BASE_URL}/broker-bridge/</loc><lastmod>${today}</lastmod><priority>0.8</priority></url>
+  <url><loc>${BASE_URL}/about/</loc><lastmod>${today}</lastmod><priority>0.5</priority></url>
+  <url><loc>${BASE_URL}/privacy/</loc><lastmod>${today}</lastmod><priority>0.5</priority></url>
+  <url><loc>${BASE_URL}/disclaimer/</loc><lastmod>${today}</lastmod><priority>0.5</priority></url>
+</urlset>
+`;
+  fs.writeFileSync(path.join(DIST, 'sitemap.xml'), sitemap);
+  fs.writeFileSync(path.join(DIST, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${BASE_URL}/sitemap.xml\n`);
+
+  console.log(`Built TradeSim Studio (5 HTML pages + assets) into ${DIST}`);
+}
+
+buildSite();
