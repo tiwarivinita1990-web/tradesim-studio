@@ -39,6 +39,54 @@
     return { price, delta, gamma, thetaDaily, vegaPerPct };
   }
 
+  function resolveStrikeForLeg(spot, step, ivPct, dteDays, leg) {
+    const atm = Math.round(spot / step) * step;
+    const T = Math.max(0.2, dteDays) / 365;
+    const sigma = Math.max(0.05, ivPct / 100);
+    let chosenStrike = atm;
+
+    if (leg.strikeMode === 'PREMIUM') {
+      const target = Math.max(5, Number(leg.targetPremium) || 100);
+      let bestDiff = Infinity;
+      for (let i = -20; i <= 20; i++) {
+        const k = atm + i * step;
+        if (k <= 0) continue;
+        const p = bsPriceAndGreeks(spot, k, T, 0.07, sigma, leg.type).price;
+        const diff = Math.abs(p - target);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          chosenStrike = k;
+        }
+      }
+    } else if (leg.strikeMode === 'DELTA') {
+      const targetD = Math.min(0.95, Math.max(0.05, Number(leg.targetDelta) || 0.25));
+      let bestDiff = Infinity;
+      for (let i = -20; i <= 20; i++) {
+        const k = atm + i * step;
+        if (k <= 0) continue;
+        const d = Math.abs(bsPriceAndGreeks(spot, k, T, 0.07, sigma, leg.type).delta);
+        const diff = Math.abs(d - targetD);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          chosenStrike = k;
+        }
+      }
+    } else {
+      chosenStrike = atm + (Number(leg.strikeOffset) || 0);
+    }
+
+    const bs = bsPriceAndGreeks(spot, chosenStrike, T, 0.07, sigma, leg.type);
+    return {
+      strike: Math.round(chosenStrike),
+      price: Math.max(1, Number(bs.price.toFixed(1))),
+      delta: Number(bs.delta.toFixed(2))
+    };
+  }
+
+  TS.normCdf = normCdf;
+  TS.bsPriceAndGreeks = bsPriceAndGreeks;
+  TS.resolveStrikeForLeg = resolveStrikeForLeg;
+
   TS.initOptionsSim = function () {
     const root = document.getElementById('panel-options');
     if (!root) return;
@@ -53,6 +101,16 @@
     const addLegBtn = document.getElementById('opt-add-leg');
     const canvas = document.getElementById('opt-payoff-canvas');
 
+    const stratNameIn = document.getElementById('opt-strat-name');
+    const entryTimeIn = document.getElementById('opt-entry-time');
+    const exitTimeIn = document.getElementById('opt-exit-time');
+    const overallSlIn = document.getElementById('opt-overall-sl');
+    const overallTpIn = document.getElementById('opt-overall-tp');
+    const slToCostIn = document.getElementById('opt-sl-to-cost');
+    const toBacktestBtn = document.getElementById('opt-to-backtest-btn');
+    const deployPaperBtn = document.getElementById('opt-deploy-paper-btn');
+    const deployLiveBtn = document.getElementById('opt-deploy-live-btn');
+
     const kpiMaxProfit = document.getElementById('opt-max-profit');
     const kpiMaxLoss = document.getElementById('opt-max-loss');
     const kpiBreakeven = document.getElementById('opt-breakeven');
@@ -63,45 +121,48 @@
     let legs = [];
     let hoverSpot = null;
 
-    function roundToStep(val, step) {
-      return Math.round(val / step) * step;
-    }
-
-    function priceForLeg(spot, strike, type, ivPct, dteDays) {
-      const T = Math.max(1, dteDays) / 365;
-      return Math.max(1, Number(bsPriceAndGreeks(spot, strike, T, 0.07, ivPct / 100, type).price.toFixed(1)));
+    function syncLegResolution(leg) {
+      const meta = TS.INDICES[currentIdx];
+      const spot = Math.max(100, parseFloat(spotIn.value) || meta.defaultSpot);
+      const dte = parseInt(dteSlider.value, 10) || 6;
+      const iv = meta.defaultIv + (parseFloat(ivSlider.value) || 0);
+      const res = resolveStrikeForLeg(spot, meta.strikeStep, iv, dte, leg);
+      leg.strike = res.strike;
+      leg.entry = res.price;
+      leg.delta = res.delta;
+      leg.iv = meta.defaultIv;
+      return leg;
     }
 
     function loadStrategyPreset(preset) {
       const meta = TS.INDICES[currentIdx];
-      const spot = parseFloat(spotIn.value) || meta.defaultSpot;
-      const atm = roundToStep(spot, meta.strikeStep);
       const step = meta.strikeStep;
-      const iv = meta.defaultIv;
-      const dte = parseInt(dteSlider.value, 10) || 6;
 
       if (preset === 'straddle') {
+        if (stratNameIn) stratNameIn.value = '09:20 ATM Short Straddle (25% SL)';
         legs = [
-          { side: 'SELL', type: 'CE', strike: atm, lots: 1, entry: priceForLeg(spot, atm, 'CE', iv, dte), iv },
-          { side: 'SELL', type: 'PE', strike: atm, lots: 1, entry: priceForLeg(spot, atm, 'PE', iv, dte), iv }
+          syncLegResolution({ side: 'SELL', type: 'CE', strikeMode: 'ATM', strikeOffset: 0, targetPremium: 135, targetDelta: 0.50, lots: 1, slPct: 25, tpPct: 70, trailPct: 15, reentryMax: 1 }),
+          syncLegResolution({ side: 'SELL', type: 'PE', strikeMode: 'ATM', strikeOffset: 0, targetPremium: 135, targetDelta: 0.50, lots: 1, slPct: 25, tpPct: 70, trailPct: 15, reentryMax: 1 })
         ];
       } else if (preset === 'iron-condor') {
+        if (stratNameIn) stratNameIn.value = 'Weekly Iron Condor Hedge';
         legs = [
-          { side: 'SELL', type: 'CE', strike: atm + step * 3, lots: 1, entry: priceForLeg(spot, atm + step * 3, 'CE', iv, dte), iv },
-          { side: 'BUY', type: 'CE', strike: atm + step * 6, lots: 1, entry: priceForLeg(spot, atm + step * 6, 'CE', iv, dte), iv },
-          { side: 'SELL', type: 'PE', strike: atm - step * 3, lots: 1, entry: priceForLeg(spot, atm - step * 3, 'PE', iv, dte), iv },
-          { side: 'BUY', type: 'PE', strike: atm - step * 6, lots: 1, entry: priceForLeg(spot, atm - step * 6, 'PE', iv, dte), iv }
+          syncLegResolution({ side: 'SELL', type: 'CE', strikeMode: 'ATM', strikeOffset: step * 3, targetPremium: 80, targetDelta: 0.25, lots: 1, slPct: 35, tpPct: 75, trailPct: 10, reentryMax: 0 }),
+          syncLegResolution({ side: 'BUY', type: 'CE', strikeMode: 'ATM', strikeOffset: step * 6, targetPremium: 30, targetDelta: 0.10, lots: 1, slPct: 0, tpPct: 0, trailPct: 0, reentryMax: 0 }),
+          syncLegResolution({ side: 'SELL', type: 'PE', strikeMode: 'ATM', strikeOffset: -step * 3, targetPremium: 80, targetDelta: 0.25, lots: 1, slPct: 35, tpPct: 75, trailPct: 10, reentryMax: 0 }),
+          syncLegResolution({ side: 'BUY', type: 'PE', strikeMode: 'ATM', strikeOffset: -step * 6, targetPremium: 30, targetDelta: 0.10, lots: 1, slPct: 0, tpPct: 0, trailPct: 0, reentryMax: 0 })
         ];
       } else if (preset === 'bull-call') {
+        if (stratNameIn) stratNameIn.value = 'Intraday Bull Call Debit Spread';
         legs = [
-          { side: 'BUY', type: 'CE', strike: atm, lots: 1, entry: priceForLeg(spot, atm, 'CE', iv, dte), iv },
-          { side: 'SELL', type: 'CE', strike: atm + step * 4, lots: 1, entry: priceForLeg(spot, atm + step * 4, 'CE', iv, dte), iv }
+          syncLegResolution({ side: 'BUY', type: 'CE', strikeMode: 'ATM', strikeOffset: 0, targetPremium: 140, targetDelta: 0.50, lots: 1, slPct: 30, tpPct: 60, trailPct: 15, reentryMax: 0 }),
+          syncLegResolution({ side: 'SELL', type: 'CE', strikeMode: 'ATM', strikeOffset: step * 4, targetPremium: 55, targetDelta: 0.25, lots: 1, slPct: 40, tpPct: 80, trailPct: 0, reentryMax: 0 })
         ];
       } else {
-        // Long Strangle
+        if (stratNameIn) stratNameIn.value = '~₹90 Closest-Premium Short Strangle';
         legs = [
-          { side: 'BUY', type: 'CE', strike: atm + step * 2, lots: 1, entry: priceForLeg(spot, atm + step * 2, 'CE', iv, dte), iv },
-          { side: 'BUY', type: 'PE', strike: atm - step * 2, lots: 1, entry: priceForLeg(spot, atm - step * 2, 'PE', iv, dte), iv }
+          syncLegResolution({ side: 'SELL', type: 'CE', strikeMode: 'PREMIUM', strikeOffset: step * 3, targetPremium: 90, targetDelta: 0.25, lots: 1, slPct: 30, tpPct: 75, trailPct: 15, reentryMax: 1 }),
+          syncLegResolution({ side: 'SELL', type: 'PE', strikeMode: 'PREMIUM', strikeOffset: -step * 3, targetPremium: 90, targetDelta: 0.25, lots: 1, slPct: 30, tpPct: 75, trailPct: 15, reentryMax: 1 })
         ];
       }
 
@@ -113,10 +174,17 @@
     }
 
     function renderLegs() {
+      const meta = TS.INDICES[currentIdx];
+      const spot = Math.max(100, parseFloat(spotIn.value) || meta.defaultSpot);
+      const atm = Math.round(spot / meta.strikeStep) * meta.strikeStep;
+
       legsWrap.innerHTML = '';
       legs.forEach((leg, i) => {
-        const row = document.createElement('div');
-        row.className = 'leg-row';
+        const card = document.createElement('div');
+        card.className = 'leg-row';
+
+        const top = document.createElement('div');
+        top.className = 'leg-top';
 
         const sideSel = document.createElement('select');
         sideSel.className = 'select';
@@ -128,14 +196,57 @@
         typeSel.className = 'select';
         typeSel.innerHTML = '<option value="CE">CE</option><option value="PE">PE</option>';
         typeSel.value = leg.type;
-        typeSel.addEventListener('change', () => { legs[i].type = typeSel.value; recalcAndDraw(); });
+        typeSel.addEventListener('change', () => {
+          legs[i].type = typeSel.value;
+          syncLegResolution(legs[i]);
+          renderLegs();
+          recalcAndDraw();
+        });
 
-        const strikeIn = document.createElement('input');
-        strikeIn.type = 'number';
-        strikeIn.className = 'input mono';
-        strikeIn.value = leg.strike;
-        strikeIn.title = 'Strike Price';
-        strikeIn.addEventListener('input', () => { legs[i].strike = parseFloat(strikeIn.value) || 0; recalcAndDraw(); });
+        const modeSel = document.createElement('select');
+        modeSel.className = 'select';
+        modeSel.title = 'Strike Selection Mode';
+        modeSel.innerHTML = '<option value="ATM">ATM Offset</option><option value="PREMIUM">Closest ₹</option><option value="DELTA">Target Δ</option>';
+        modeSel.value = leg.strikeMode || 'ATM';
+        modeSel.addEventListener('change', () => {
+          legs[i].strikeMode = modeSel.value;
+          syncLegResolution(legs[i]);
+          renderLegs();
+          recalcAndDraw();
+        });
+
+        const targetIn = document.createElement('input');
+        targetIn.type = 'number';
+        targetIn.className = 'input mono';
+        if (leg.strikeMode === 'PREMIUM') {
+          targetIn.step = '5';
+          targetIn.value = leg.targetPremium;
+          targetIn.title = 'Target Option Premium (₹)';
+          targetIn.placeholder = '₹ Prem';
+        } else if (leg.strikeMode === 'DELTA') {
+          targetIn.step = '0.05';
+          targetIn.value = leg.targetDelta;
+          targetIn.title = 'Target Option Delta (0.05 to 0.90)';
+          targetIn.placeholder = 'Δ 0.25';
+        } else {
+          targetIn.step = String(meta.strikeStep);
+          targetIn.value = leg.strike;
+          targetIn.title = 'Option Strike Price';
+        }
+        targetIn.addEventListener('input', () => {
+          const val = parseFloat(targetIn.value);
+          if (Number.isNaN(val)) return;
+          if (legs[i].strikeMode === 'PREMIUM') {
+            legs[i].targetPremium = Math.max(5, val);
+          } else if (legs[i].strikeMode === 'DELTA') {
+            legs[i].targetDelta = Math.min(0.95, Math.max(0.05, val));
+          } else {
+            legs[i].strikeOffset = Math.round((val - atm) / meta.strikeStep) * meta.strikeStep;
+          }
+          syncLegResolution(legs[i]);
+          infoSpan.textContent = `${legs[i].strike} ${legs[i].type} @ ₹${legs[i].entry} (Δ ${legs[i].delta})`;
+          recalcAndDraw();
+        });
 
         const lotsIn = document.createElement('input');
         lotsIn.type = 'number';
@@ -144,14 +255,6 @@
         lotsIn.value = leg.lots;
         lotsIn.title = 'Lots';
         lotsIn.addEventListener('input', () => { legs[i].lots = Math.max(1, parseInt(lotsIn.value, 10) || 1); recalcAndDraw(); });
-
-        const premIn = document.createElement('input');
-        premIn.type = 'number';
-        premIn.step = '0.5';
-        premIn.className = 'input mono';
-        premIn.value = leg.entry;
-        premIn.title = 'Entry Premium';
-        premIn.addEventListener('input', () => { legs[i].entry = parseFloat(premIn.value) || 0; recalcAndDraw(); });
 
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
@@ -164,8 +267,42 @@
           recalcAndDraw();
         });
 
-        row.append(sideSel, typeSel, strikeIn, lotsIn, premIn, delBtn);
-        legsWrap.appendChild(row);
+        top.append(sideSel, typeSel, modeSel, targetIn, lotsIn, delBtn);
+
+        const rules = document.createElement('div');
+        rules.className = 'leg-rules';
+
+        function makeMini(label, val, stepVal, onUpdate) {
+          const box = document.createElement('div');
+          box.className = 'leg-mini-field';
+          const lbl = document.createElement('span');
+          lbl.textContent = label;
+          const inp = document.createElement('input');
+          inp.type = 'number';
+          inp.className = 'input mono';
+          inp.step = stepVal;
+          inp.min = '0';
+          inp.value = val;
+          inp.addEventListener('input', () => onUpdate(Math.max(0, parseFloat(inp.value) || 0)));
+          box.append(lbl, inp);
+          return box;
+        }
+
+        const slField = makeMini('Leg SL %', leg.slPct || 0, '5', (v) => { legs[i].slPct = v; });
+        const tpField = makeMini('Target %', leg.tpPct || 0, '5', (v) => { legs[i].tpPct = v; });
+        const trField = makeMini('Trail %', leg.trailPct || 0, '5', (v) => { legs[i].trailPct = v; });
+        const reField = makeMini('Re-Entry', leg.reentryMax || 0, '1', (v) => { legs[i].reentryMax = Math.min(4, Math.floor(v)); });
+
+        rules.append(slField, tpField, trField, reField);
+
+        const infoSpan = document.createElement('div');
+        infoSpan.className = 'mono';
+        infoSpan.style.fontSize = '11px';
+        infoSpan.style.color = 'var(--ink-secondary)';
+        infoSpan.textContent = `${leg.strike} ${leg.type} • Prem ₹${leg.entry} • Δ ${leg.delta || 0} • Qty ${leg.lots * meta.lotSize}`;
+
+        card.append(top, rules, infoSpan);
+        legsWrap.appendChild(card);
       });
     }
 
@@ -226,7 +363,6 @@
         }
       }
 
-      // Check slope at edges for unlimited profit/loss detection
       const leftSlope = pts[1].expiryPnl - pts[0].expiryPnl;
       const rightSlope = pts[pts.length - 1].expiryPnl - pts[pts.length - 2].expiryPnl;
       const unlimitedProfit = leftSlope < -5 || rightSlope > 5;
@@ -241,7 +377,6 @@
       const atSpot = evalPortfolio(spot, dte, ivShift);
       kpiGreeks.textContent = `Δ ${atSpot.netDelta.toFixed(2)} | Θ ${TS.formatSignedINR(atSpot.netTheta)}/d`;
 
-      // Log-normal Probability of Profit (POP) integration across profit regions
       const sigmaEff = Math.max(0.05, (meta.defaultIv + ivShift) / 100);
       const tPop = Math.max(1, dte) / 365;
       const denom = sigmaEff * Math.sqrt(tPop);
@@ -254,13 +389,8 @@
           pop += Math.max(0, normCdf(z1) - normCdf(z0));
         }
       }
-      // Handle tails beyond ±10%
-      if (pts[0].expiryPnl > 0) {
-        pop += normCdf((Math.log(pts[0].s / spot) - mu) / denom);
-      }
-      if (pts[pts.length - 1].expiryPnl > 0) {
-        pop += 1 - normCdf((Math.log(pts[pts.length - 1].s / spot) - mu) / denom);
-      }
+      if (pts[0].expiryPnl > 0) pop += normCdf((Math.log(pts[0].s / spot) - mu) / denom);
+      if (pts[pts.length - 1].expiryPnl > 0) pop += 1 - normCdf((Math.log(pts[pts.length - 1].s / spot) - mu) / denom);
       if (kpiPop) kpiPop.textContent = `${Math.min(99.9, Math.max(0.1, pop * 100)).toFixed(1)}%`;
 
       drawPayoffChart(pts, spot, dte);
@@ -299,103 +429,82 @@
       const yOf = (y) => pad.t + ((maxY - y) / (maxY - minY)) * plotH;
       const zeroY = yOf(0);
 
-      // Subtle gridlines
       ctx.strokeStyle = '#E2E8F0';
       ctx.lineWidth = 1;
-      ctx.font = '11px "JetBrains Mono", monospace';
+      ctx.font = '11px JetBrains Mono, monospace';
       ctx.fillStyle = '#64748B';
-      ctx.textAlign = 'right';
       for (let g = 0; g <= 4; g++) {
         const val = minY + ((maxY - minY) * g) / 4;
-        const y = yOf(val);
+        const py = yOf(val);
         ctx.beginPath();
-        ctx.moveTo(pad.l, y);
-        ctx.lineTo(W - pad.r, y);
+        ctx.moveTo(pad.l, py);
+        ctx.lineTo(W - pad.r, py);
         ctx.stroke();
-        ctx.fillText(TS.formatINR(val), pad.l - 6, y + 4);
+        ctx.fillText(TS.formatINR(Math.round(val)), 6, py + 4);
       }
 
-      // Zero line
-      ctx.strokeStyle = '#64748B';
+      ctx.strokeStyle = '#94A3B8';
       ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(pad.l, zeroY);
       ctx.lineTo(W - pad.r, zeroY);
       ctx.stroke();
 
-      // Shaded Expiry Profit & Loss zones
       for (let i = 1; i < pts.length; i++) {
-        const p0 = pts[i - 1], p1 = pts[i];
-        const x0 = xOf(p0.s), x1 = xOf(p1.s);
-        const y0 = yOf(p0.expiryPnl), y1 = yOf(p1.expiryPnl);
+        const p0 = pts[i - 1];
+        const p1 = pts[i];
         const avg = (p0.expiryPnl + p1.expiryPnl) / 2;
-        ctx.fillStyle = avg >= 0 ? 'rgba(15, 118, 110, 0.14)' : 'rgba(185, 28, 28, 0.13)';
+        ctx.fillStyle = avg >= 0 ? 'rgba(15, 118, 110, 0.15)' : 'rgba(185, 28, 28, 0.14)';
         ctx.beginPath();
-        ctx.moveTo(x0, zeroY);
-        ctx.lineTo(x0, y0);
-        ctx.lineTo(x1, y1);
-        ctx.lineTo(x1, zeroY);
+        ctx.moveTo(xOf(p0.s), zeroY);
+        ctx.lineTo(xOf(p0.s), yOf(p0.expiryPnl));
+        ctx.lineTo(xOf(p1.s), yOf(p1.expiryPnl));
+        ctx.lineTo(xOf(p1.s), zeroY);
         ctx.closePath();
         ctx.fill();
       }
 
-      // Expiry Payoff Line
-      ctx.lineWidth = 2.4;
-      ctx.strokeStyle = '#0F766E';
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
       pts.forEach((p, i) => {
-        const x = xOf(p.s), y = yOf(p.expiryPnl);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        if (i === 0) ctx.moveTo(xOf(p.s), yOf(p.expiryPnl));
+        else ctx.lineTo(xOf(p.s), yOf(p.expiryPnl));
       });
       ctx.stroke();
 
-      // T+N Target Curve (Dashed Cobalt)
-      if (dte > 0) {
-        ctx.save();
-        ctx.setLineDash([6, 4]);
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = '#1E3A8A';
-        ctx.beginPath();
-        pts.forEach((p, i) => {
-          const x = xOf(p.s), y = yOf(p.simPnl);
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
-        ctx.stroke();
-        ctx.restore();
-      }
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = '#1E3A8A';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        if (i === 0) ctx.moveTo(xOf(p.s), yOf(p.simPnl));
+        else ctx.lineTo(xOf(p.s), yOf(p.simPnl));
+      });
+      ctx.stroke();
+      ctx.restore();
 
-      // Spot vertical marker
       const sx = xOf(spot);
       ctx.save();
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = '#0F172A';
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = '#475569';
       ctx.beginPath();
       ctx.moveTo(sx, pad.t);
       ctx.lineTo(sx, H - pad.b);
       ctx.stroke();
       ctx.restore();
+      ctx.fillStyle = '#0F172A';
+      ctx.fillText(`Spot ${Math.round(spot)}`, sx - 28, H - 12);
 
-      // X-axis spot labels
-      ctx.fillStyle = '#475569';
-      ctx.textAlign = 'center';
-      for (let t = 0; t <= 4; t++) {
-        const s = minS + ((maxS - minS) * t) / 4;
-        ctx.fillText(Math.round(s).toLocaleString('en-IN'), xOf(s), H - 12);
-      }
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(pad.l, 6, 12, 3);
+      ctx.fillText('Expiry P&L', pad.l + 16, 11);
+      ctx.fillStyle = '#1E3A8A';
+      ctx.fillRect(pad.l + 96, 6, 12, 3);
+      ctx.fillText(`T+0 (${dte}d)`, pad.l + 112, 11);
 
-      // Legend
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#0F766E';
-      ctx.fillText('— Expiry Payoff', pad.l + 6, 14);
-      if (dte > 0) {
-        ctx.fillStyle = '#1E3A8A';
-        ctx.fillText(`-- T+0 (${dte} DTE)`, pad.l + 130, 14);
-      }
-
-      // Hover readout
-      if (hoverSpot !== null && hoverSpot >= minS && hoverSpot <= maxS) {
+      if (hoverSpot !== null) {
         const hx = xOf(hoverSpot);
         const ev = evalPortfolio(hoverSpot, dte, parseFloat(ivSlider.value) || 0);
         ctx.strokeStyle = '#94A3B8';
@@ -412,16 +521,44 @@
       }
     }
 
+    TS.getActiveOptionsStrategy = function () {
+      const meta = TS.INDICES[currentIdx];
+      return {
+        name: (stratNameIn && stratNameIn.value.trim()) || `${currentIdx} Options Strategy`,
+        underlying: currentIdx,
+        spot: Math.max(100, parseFloat(spotIn.value) || meta.defaultSpot),
+        dte: Math.max(1, parseInt(dteSlider.value, 10) || 5),
+        ivShift: parseFloat(ivSlider.value) || 0,
+        entry_time: (entryTimeIn && entryTimeIn.value) || '09:20',
+        exit_time: (exitTimeIn && exitTimeIn.value) || '15:15',
+        sl_to_cost_other_leg: slToCostIn ? slToCostIn.checked : true,
+        overall_sl: Math.max(0, parseFloat(overallSlIn && overallSlIn.value) || 0),
+        overall_tp: Math.max(0, parseFloat(overallTpIn && overallTpIn.value) || 0),
+        legs: legs.map((l) => ({
+          side: l.side,
+          type: l.type,
+          strike_mode: l.strikeMode || 'ATM',
+          strike_offset: l.strikeOffset || 0,
+          target_premium: l.targetPremium || 100,
+          target_delta: l.targetDelta || 0.25,
+          strike: l.strike,
+          lots: l.lots || 1,
+          entry: l.entry,
+          sl_pct: l.slPct || 0,
+          tp_pct: l.tpPct || 0,
+          trail_pct: l.trailPct || 0,
+          reentry_max: l.reentryMax || 0
+        }))
+      };
+    };
+
     canvas.addEventListener('mousemove', (e) => {
       const rect = canvas.getBoundingClientRect();
       const spot = parseFloat(spotIn.value) || TS.INDICES[currentIdx].defaultSpot;
       const padL = 68, padR = 20;
       const ratio = (e.clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR);
-      if (ratio >= 0 && ratio <= 1) {
-        hoverSpot = spot * 0.90 + ratio * (spot * 0.20);
-      } else {
-        hoverSpot = null;
-      }
+      if (ratio >= 0 && ratio <= 1) hoverSpot = spot * 0.90 + ratio * (spot * 0.20);
+      else hoverSpot = null;
       recalcAndDraw();
     });
 
@@ -436,7 +573,13 @@
       loadStrategyPreset('iron-condor');
     });
 
-    [spotIn, dteSlider, ivSlider].forEach((el) => el.addEventListener('input', recalcAndDraw));
+    [spotIn, dteSlider, ivSlider].forEach((el) => {
+      el.addEventListener('input', () => {
+        legs.forEach((l) => syncLegResolution(l));
+        renderLegs();
+        recalcAndDraw();
+      });
+    });
 
     document.querySelectorAll('[data-opt-preset]').forEach((btn) => {
       btn.addEventListener('click', () => loadStrategyPreset(btn.getAttribute('data-opt-preset')));
@@ -444,12 +587,53 @@
 
     addLegBtn.addEventListener('click', () => {
       const meta = TS.INDICES[currentIdx];
-      const spot = parseFloat(spotIn.value) || meta.defaultSpot;
-      const atm = roundToStep(spot, meta.strikeStep);
-      legs.push({ side: 'BUY', type: 'CE', strike: atm, lots: 1, entry: priceForLeg(spot, atm, 'CE', meta.defaultIv, parseInt(dteSlider.value, 10) || 6), iv: meta.defaultIv });
+      legs.push(syncLegResolution({
+        side: 'BUY',
+        type: 'CE',
+        strikeMode: 'ATM',
+        strikeOffset: 0,
+        targetPremium: 100,
+        targetDelta: 0.30,
+        lots: 1,
+        slPct: 25,
+        tpPct: 60,
+        trailPct: 0,
+        reentryMax: 0,
+        iv: meta.defaultIv
+      }));
       renderLegs();
       recalcAndDraw();
     });
+
+    if (toBacktestBtn) {
+      toBacktestBtn.addEventListener('click', () => {
+        const strat = TS.getActiveOptionsStrategy();
+        if (typeof TS.runOptionsStrategyBacktest === 'function') {
+          TS.runOptionsStrategyBacktest(strat);
+        }
+        if (typeof TS.activateModule === 'function') TS.activateModule('backtest');
+      });
+    }
+
+    if (deployPaperBtn) {
+      deployPaperBtn.addEventListener('click', () => {
+        const strat = TS.getActiveOptionsStrategy();
+        if (typeof TS.deployOptionsAlgo === 'function') {
+          TS.deployOptionsAlgo({ ...strat, mode: 'PAPER', auto_execute_now: true });
+        }
+        if (typeof TS.activateModule === 'function') TS.activateModule('broker');
+      });
+    }
+
+    if (deployLiveBtn) {
+      deployLiveBtn.addEventListener('click', () => {
+        const strat = TS.getActiveOptionsStrategy();
+        if (typeof TS.deployOptionsAlgo === 'function') {
+          TS.deployOptionsAlgo({ ...strat, mode: 'LIVE', auto_execute_now: true });
+        }
+        if (typeof TS.activateModule === 'function') TS.activateModule('broker');
+      });
+    }
 
     window.addEventListener('resize', recalcAndDraw);
     loadStrategyPreset('iron-condor');

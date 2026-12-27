@@ -80,6 +80,7 @@ function renderLayout({ basePath, title, description, canonicalPath, activeNav, 
   <script src="${basePath}assets/js/paper-trader.js"></script>
   <script src="${basePath}assets/js/journal.js"></script>
   <script src="${basePath}assets/js/risk-calc.js"></script>
+  <script src="${basePath}assets/js/broker-terminal.js"></script>
   <script>
     document.addEventListener('DOMContentLoaded', function () {
       if (!window.TradeSim) return;
@@ -89,6 +90,7 @@ function renderLayout({ basePath, title, description, canonicalPath, activeNav, 
       window.TradeSim.initPaperTrader();
       window.TradeSim.initJournal();
       window.TradeSim.initRiskCalculator();
+      window.TradeSim.initBrokerTerminal();
     });
   </script>
 </body>
@@ -103,32 +105,37 @@ function buildTerminalPage() {
     </section>
 
     <div class="module-tabs" role="tablist" aria-label="Trading Modules">
-      <button type="button" class="module-tab-btn is-active" data-module-tab="options" id="tab-btn-options" role="tab" aria-selected="true">1. Options Payoff &amp; Greeks</button>
-      <button type="button" class="module-tab-btn" data-module-tab="backtest" id="tab-btn-backtest" role="tab" aria-selected="false">2. Strategy Backtester</button>
+      <button type="button" class="module-tab-btn is-active" data-module-tab="options" id="tab-btn-options" role="tab" aria-selected="true">1. Options Strategy Builder</button>
+      <button type="button" class="module-tab-btn" data-module-tab="backtest" id="tab-btn-backtest" role="tab" aria-selected="false">2. Options &amp; Algo Backtester</button>
       <button type="button" class="module-tab-btn" data-module-tab="paper" id="tab-btn-paper" role="tab" aria-selected="false">3. Bar-Replay Paper Trader</button>
       <button type="button" class="module-tab-btn" data-module-tab="journal" id="tab-btn-journal" role="tab" aria-selected="false">4. CSV Trade Journal &amp; Leaks</button>
       <button type="button" class="module-tab-btn" data-module-tab="risk" id="tab-btn-risk" role="tab" aria-selected="false">5. 2026 Charges &amp; Risk Sizer</button>
+      <button type="button" class="module-tab-btn" data-module-tab="broker" id="tab-btn-broker" role="tab" aria-selected="false">6. Trade Socket &amp; Algo Runner</button>
     </div>
 
     <div class="terminal-shell">
-      <!-- MODULE 1: OPTIONS PAYOFF & GREEKS -->
+      <!-- MODULE 1: OPTIONS STRATEGY BUILDER, PAYOFF & ALGO DEPLOY -->
       <section class="module-panel is-active" data-module-panel="options" id="panel-options">
         <div class="panel-head">
           <div>
-            <h2 class="panel-title">Black-Scholes Options Strategy Payoff, POP% &amp; Greeks</h2>
-            <p class="panel-desc">Simulate multi-leg spreads with live T+0 target curve, Probability of Profit (POP), DTE decay, and IV shocks.</p>
+            <h2 class="panel-title">Options Algo Strategy Builder, Closest-Premium/Delta &amp; Live Payoff</h2>
+            <p class="panel-desc">Build multi-leg options strategies with ATM / Closest-₹ / Target-Δ selection, leg SL/Target/Trail/Re-entry, SL-to-Cost, then Backtest or Deploy 1-click.</p>
           </div>
           <div class="preset-strip" style="margin:0;">
             <button type="button" class="chip-btn is-active" data-opt-preset="iron-condor" id="opt-preset-ic">Iron Condor</button>
             <button type="button" class="chip-btn" data-opt-preset="straddle" id="opt-preset-straddle">Short Straddle</button>
             <button type="button" class="chip-btn" data-opt-preset="bull-call" id="opt-preset-bullcall">Bull Call Spread</button>
-            <button type="button" class="chip-btn" data-opt-preset="strangle" id="opt-preset-strangle">Long Strangle</button>
+            <button type="button" class="chip-btn" data-opt-preset="strangle" id="opt-preset-strangle">₹90 Strangle</button>
           </div>
         </div>
 
         <div class="split-grid">
           <div class="well">
             <div class="controls-grid">
+              <div class="field full">
+                <label for="opt-strat-name">Strategy Name</label>
+                <input id="opt-strat-name" class="input" type="text" value="Weekly Iron Condor Hedge">
+              </div>
               <div class="field">
                 <label for="opt-index">Underlying Index (Dec 2026 Lots)</label>
                 <select id="opt-index" class="select">
@@ -154,11 +161,44 @@ function buildTerminalPage() {
               </div>
             </div>
 
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;">
-              <span style="font-size:12px;font-weight:700;color:var(--ink-secondary);">Strategy Legs (Side • Type • Strike • Lots • Entry)</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
+              <span style="font-size:12px;font-weight:700;color:var(--ink-secondary);">Strategy Legs (ATM Offset / Closest ₹ / Target Δ + Leg SL/TP/Trail)</span>
               <button id="opt-add-leg" type="button" class="btn btn-secondary btn-sm">+ Add Leg</button>
             </div>
             <div id="opt-legs-wrap" class="leg-list"></div>
+
+            <div class="algo-rule-box">
+              <div style="font-size:11.5px;font-weight:800;color:var(--ink);margin-bottom:8px;">Strategy-Level Execution &amp; Portfolio Risk Rules</div>
+              <div class="controls-grid four">
+                <div class="field">
+                  <label for="opt-entry-time">Entry Time</label>
+                  <input id="opt-entry-time" class="input mono" type="text" value="09:20">
+                </div>
+                <div class="field">
+                  <label for="opt-exit-time">Exit Time</label>
+                  <input id="opt-exit-time" class="input mono" type="text" value="15:15">
+                </div>
+                <div class="field">
+                  <label for="opt-overall-sl">Overall SL (₹)</label>
+                  <input id="opt-overall-sl" class="input mono" type="number" value="4000">
+                </div>
+                <div class="field">
+                  <label for="opt-overall-tp">Overall Target (₹)</label>
+                  <input id="opt-overall-tp" class="input mono" type="number" value="8000">
+                </div>
+                <div class="field full">
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input id="opt-sl-to-cost" type="checkbox" checked style="width:15px;height:15px;accent-color:var(--accent);">
+                    <span>Move Remaining Leg SL to Cost when opposite leg hits SL</span>
+                  </label>
+                </div>
+              </div>
+              <div class="btn-row" style="margin-top:10px;">
+                <button id="opt-to-backtest-btn" type="button" class="btn btn-primary btn-sm">Backtest This Strategy →</button>
+                <button id="opt-deploy-paper-btn" type="button" class="btn btn-bull btn-sm">Deploy Paper Algo (Live WS)</button>
+                <button id="opt-deploy-live-btn" type="button" class="btn btn-bear btn-sm">Deploy Live Broker Algo</button>
+              </div>
+            </div>
           </div>
 
           <div>
@@ -180,68 +220,108 @@ function buildTerminalPage() {
       <section class="module-panel" data-module-panel="backtest" id="panel-backtest">
         <div class="panel-head">
           <div>
-            <h2 class="panel-title">Rule-Based Strategy Backtester &amp; Equity Curve</h2>
-            <p class="panel-desc">Test EMA Crossover, SuperTrend, RSI Mean Reversion, or Opening Range Breakout (ORB) with post-April 2026 brokerage &amp; STT.</p>
+            <h2 class="panel-title">Multi-Leg Options Backtester &amp; Technical Strategy Lab</h2>
+            <p class="panel-desc">Simulate your built Options Algo across intraday expiry cycles with weekday analytics, OR test EMA, SuperTrend, ORB &amp; RSI with April 2026 STT.</p>
           </div>
           <div class="btn-row" style="margin:0;">
             <button id="bt-run-btn" type="button" class="btn btn-primary">Run Backtest</button>
+            <button id="bt-save-run-btn" type="button" class="btn btn-secondary">Save to SQLite</button>
             <button id="bt-export-btn" type="button" class="btn btn-secondary">Export Trade CSV</button>
           </div>
         </div>
+        <div id="bt-save-msg" class="mono" style="font-size:12px;color:var(--bull);margin-bottom:8px;"></div>
 
         <div class="split-grid">
           <div class="well">
             <div class="controls-grid">
               <div class="field full">
-                <label for="bt-dataset">Built-in Historical Dataset</label>
-                <select id="bt-dataset" class="select">
-                  <option value="NIFTY_5M">NIFTY 50 — 5-Min Intraday (15 Sessions)</option>
-                  <option value="BANKNIFTY_5M">BANK NIFTY — 5-Min Intraday (15 Sessions)</option>
-                  <option value="NIFTY_DAILY">NIFTY 50 — Daily Swing (220 Trading Days)</option>
+                <label for="bt-mode">Backtest Engine Mode</label>
+                <select id="bt-mode" class="select">
+                  <option value="options">Multi-Leg Options Builder Strategy (AlgoTest Style)</option>
+                  <option value="indicators" selected>Technical Indicator Strategy (EMA / SuperTrend / ORB / RSI)</option>
                 </select>
               </div>
-              <div class="field full">
-                <label for="bt-csv-input">Or Upload Custom OHLCV CSV (date,open,high,low,close)</label>
-                <input id="bt-csv-input" class="input" type="file" accept=".csv,text/csv">
+
+              <div id="bt-opt-controls" style="display:none;">
+                <div class="field full">
+                  <label>Active Options Strategy (Synced from Tab 1)</label>
+                  <div id="bt-opt-summary" class="insight-card" style="font-size:12.5px;margin:0;">Weekly Iron Condor Hedge</div>
+                </div>
+                <div class="field full">
+                  <label for="bt-opt-sessions">Simulated Expiry Sessions (5-Min Intraday Path)</label>
+                  <select id="bt-opt-sessions" class="select">
+                    <option value="15">15 Sessions (3 Weeks)</option>
+                    <option value="30" selected>30 Sessions (6 Weeks)</option>
+                    <option value="60">60 Sessions (Quarterly)</option>
+                  </select>
+                </div>
               </div>
-              <div class="field full">
-                <label for="bt-strategy">Algorithmic Strategy</label>
-                <select id="bt-strategy" class="select">
-                  <option value="ema">EMA Crossover (Trend Following)</option>
-                  <option value="supertrend">SuperTrend ATR Breakout</option>
-                  <option value="orb">Opening Range Breakout (ORB Intraday)</option>
-                  <option value="rsi">RSI Mean Reversion</option>
-                </select>
+
+              <div id="bt-ind-controls" style="display:contents;">
+                <div class="field full">
+                  <label for="bt-dataset">Built-in Historical Dataset</label>
+                  <select id="bt-dataset" class="select">
+                    <option value="NIFTY_5M">NIFTY 50 — 5-Min Intraday (15 Sessions)</option>
+                    <option value="BANKNIFTY_5M">BANK NIFTY — 5-Min Intraday (15 Sessions)</option>
+                    <option value="NIFTY_DAILY">NIFTY 50 — Daily Swing (220 Trading Days)</option>
+                  </select>
+                </div>
+                <div class="field full">
+                  <label for="bt-csv-input">Or Upload Custom OHLCV CSV (date,open,high,low,close)</label>
+                  <input id="bt-csv-input" class="input" type="file" accept=".csv,text/csv">
+                </div>
+                <div class="field full">
+                  <label for="bt-strategy">Algorithmic Strategy</label>
+                  <select id="bt-strategy" class="select">
+                    <option value="ema">EMA Crossover (Trend Following)</option>
+                    <option value="supertrend">SuperTrend ATR Breakout</option>
+                    <option value="orb">Opening Range Breakout (ORB Intraday)</option>
+                    <option value="rsi">RSI Mean Reversion</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label id="bt-p1-label" for="bt-p1">Fast EMA Period</label>
+                  <input id="bt-p1" class="input mono" type="number" value="9">
+                </div>
+                <div class="field">
+                  <label id="bt-p2-label" for="bt-p2">Slow EMA Period</label>
+                  <input id="bt-p2" class="input mono" type="number" value="21">
+                </div>
+                <div class="field">
+                  <label for="bt-qty">Quantity (Units)</label>
+                  <input id="bt-qty" class="input mono" type="number" value="65">
+                </div>
+                <div class="field">
+                  <label for="bt-sl">Stop-Loss (Pts, 0=Off)</label>
+                  <input id="bt-sl" class="input mono" type="number" value="45">
+                </div>
+                <div class="field">
+                  <label for="bt-tp">Target (Pts, 0=Off)</label>
+                  <input id="bt-tp" class="input mono" type="number" value="90">
+                </div>
               </div>
-              <div class="field">
-                <label id="bt-p1-label" for="bt-p1">Fast EMA Period</label>
-                <input id="bt-p1" class="input mono" type="number" value="9">
-              </div>
-              <div class="field">
-                <label id="bt-p2-label" for="bt-p2">Slow EMA Period</label>
-                <input id="bt-p2" class="input mono" type="number" value="21">
-              </div>
-              <div class="field">
-                <label for="bt-qty">Quantity (Units)</label>
-                <input id="bt-qty" class="input mono" type="number" value="65">
-              </div>
+
               <div class="field">
                 <label for="bt-capital">Starting Capital (₹)</label>
                 <input id="bt-capital" class="input mono" type="number" value="500000">
-              </div>
-              <div class="field">
-                <label for="bt-sl">Stop-Loss (Pts, 0=Off)</label>
-                <input id="bt-sl" class="input mono" type="number" value="45">
-              </div>
-              <div class="field">
-                <label for="bt-tp">Target (Pts, 0=Off)</label>
-                <input id="bt-tp" class="input mono" type="number" value="90">
               </div>
               <div class="field full">
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                   <input id="bt-charges" type="checkbox" checked style="width:16px;height:16px;accent-color:var(--accent);">
                   <span>Deduct Realistic 2026 Brokerage, STT &amp; Slippage</span>
                 </label>
+              </div>
+            </div>
+
+            <div id="bt-day-breakdown-wrap" style="display:none;margin-top:14px;">
+              <h3 style="margin:0 0 6px;font-size:13.5px;font-weight:800;">Day-of-Week Breakdown (Mon–Fri)</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Day</th><th class="num">Sess</th><th class="num">Win%</th><th class="num">Net P&amp;L</th><th class="num">Avg/Day</th></tr>
+                  </thead>
+                  <tbody id="bt-day-breakdown-body"></tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -266,7 +346,7 @@ function buildTerminalPage() {
         <div class="table-wrap" style="margin-top:16px;">
           <table class="data-table">
             <thead>
-              <tr><th>#</th><th>Side</th><th>Entry Time</th><th class="num">Entry</th><th class="num">Exit</th><th>Reason</th><th class="num">Charges</th><th class="num">Net P&amp;L</th></tr>
+              <tr><th>#</th><th>Side</th><th>Session / Entry</th><th class="num">Entry</th><th class="num">Exit</th><th>Strikes / Reason</th><th class="num">Charges</th><th class="num">Net P&amp;L</th></tr>
             </thead>
             <tbody id="bt-ledger-body"></tbody>
           </table>
@@ -489,13 +569,202 @@ function buildTerminalPage() {
           </div>
         </div>
       </section>
+
+      <!-- MODULE 6: LIVE TRADE SOCKET & BROKER API TERMINAL -->
+      <section class="module-panel" data-module-panel="broker" id="panel-broker">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Trade Socket WebSocket, Encrypted API Vault &amp; 1-Click Order Terminal</h2>
+            <p class="panel-desc">Stream live ticks over WebSocket, store your Zerodha/Dhan/Upstox/FYERS API in encrypted server vault, punch 1-click baskets, and enforce daily MTM Kill-Switch.</p>
+          </div>
+          <div id="br-ws-badge" class="status-chip mono">CONNECTING...</div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-box"><span class="kpi-label">Execution Mode</span><span id="br-kpi-mode" class="kpi-val">SANDBOX (SAFE)</span></div>
+          <div class="kpi-box"><span class="kpi-label">Realized P&amp;L</span><span id="br-kpi-realized" class="kpi-val">₹0</span></div>
+          <div class="kpi-box"><span class="kpi-label">Live Open MTM</span><span id="br-kpi-mtm" class="kpi-val">₹0</span></div>
+          <div class="kpi-box"><span class="kpi-label">Daily Risk Guard</span><span id="br-kpi-kill" class="kpi-val val-bull">ARMED</span></div>
+        </div>
+
+        <div id="br-msg-banner" class="insight-card" style="display:none;margin-bottom:14px;"></div>
+
+        <div class="split-grid">
+          <div class="well">
+            <h3 style="margin:0 0 8px;font-size:14.5px;font-weight:800;">1. Trade Socket &amp; Encrypted Broker API Vault</h3>
+            <div class="controls-grid">
+              <div class="field full">
+                <label for="br-server-url">FastAPI Trade Socket URL (Local or Static-IP VPS)</label>
+                <input id="br-server-url" class="input mono" type="text" value="http://127.0.0.1:8000">
+              </div>
+            </div>
+            <div class="btn-row" style="margin-top:8px;margin-bottom:12px;">
+              <button id="br-connect-btn" type="button" class="btn btn-primary btn-sm">Connect Trade Socket</button>
+              <button id="br-local-sim-btn" type="button" class="btn btn-secondary btn-sm">Use In-Browser Sandbox WS</button>
+            </div>
+
+            <div class="controls-grid">
+              <div class="field">
+                <label for="br-broker">Broker Adapter</label>
+                <select id="br-broker" class="select">
+                  <option value="SANDBOX">SANDBOX (Simulated Live Ticks)</option>
+                  <option value="ZERODHA">Zerodha Kite Connect v3</option>
+                  <option value="DHAN">DhanHQ v2 API</option>
+                  <option value="UPSTOX">Upstox API v2 / v3</option>
+                  <option value="FYERS">FYERS API v3</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="br-client-id">Client ID / User ID</label>
+                <input id="br-client-id" class="input mono" type="text" placeholder="e.g. AB1234">
+              </div>
+              <div class="field">
+                <label for="br-api-key">API Key / App ID</label>
+                <input id="br-api-key" class="input mono" type="text" placeholder="API Key">
+              </div>
+              <div class="field">
+                <label for="br-api-secret">API Secret (Encrypted at rest)</label>
+                <input id="br-api-secret" class="input mono" type="password" placeholder="••••••••">
+              </div>
+              <div class="field">
+                <label for="br-access-token">Daily Access Token</label>
+                <input id="br-access-token" class="input mono" type="password" placeholder="••••••••">
+              </div>
+              <div class="field">
+                <label for="br-static-ip">Whitelisted Static IP Note</label>
+                <input id="br-static-ip" class="input mono" type="text" placeholder="SEBI 2026 Static IP">
+              </div>
+              <div class="field full">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                  <input id="br-verify-live" type="checkbox" style="width:15px;height:15px;accent-color:var(--accent);">
+                  <span>Verify token live against broker profile API on save</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button id="br-save-api-btn" type="button" class="btn btn-primary btn-sm">Save &amp; Encrypt API</button>
+              <button id="br-wipe-api-btn" type="button" class="btn btn-secondary btn-sm">Disconnect / Wipe Vault</button>
+            </div>
+            <div id="br-vault-status" class="mono" style="margin-top:8px;font-size:12px;color:var(--ink-secondary);">Active Mode: SANDBOX</div>
+
+            <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;">
+
+            <h3 style="margin:0 0 8px;font-size:14.5px;font-weight:800;">2. Easy Order Punching &amp; Daily Risk Guard</h3>
+            <div class="controls-grid three">
+              <div class="field" style="grid-column:span 2;">
+                <label for="br-order-sym">Contract / Symbol</label>
+                <input id="br-order-sym" class="input mono" type="text" value="NIFTY 25500 CE">
+              </div>
+              <div class="field">
+                <label for="br-order-qty">Qty</label>
+                <input id="br-order-qty" class="input mono" type="number" value="65">
+              </div>
+              <div class="field">
+                <label for="br-order-type">Order Type</label>
+                <select id="br-order-type" class="select">
+                  <option value="MARKET">MARKET</option>
+                  <option value="LIMIT">LIMIT</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="br-order-price">Limit Price</label>
+                <input id="br-order-price" class="input mono" type="number" step="0.05" value="0">
+              </div>
+              <div class="field">
+                <label for="br-order-sl">Auto SL (Pts)</label>
+                <input id="br-order-sl" class="input mono" type="number" value="15">
+              </div>
+              <div class="field">
+                <label for="br-order-tp">Auto TP (Pts)</label>
+                <input id="br-order-tp" class="input mono" type="number" value="30">
+              </div>
+              <div class="field">
+                <label for="br-max-loss">Max Loss (₹)</label>
+                <input id="br-max-loss" class="input mono" type="number" value="5000">
+              </div>
+              <div class="field">
+                <label for="br-profit-lock">Profit Lock (₹)</label>
+                <input id="br-profit-lock" class="input mono" type="number" value="10000">
+              </div>
+            </div>
+
+            <div style="margin-top:10px;">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--bear);">
+                <input id="br-arm-live" type="checkbox" style="width:16px;height:16px;accent-color:var(--bear);">
+                <span>ARM LIVE BROKER ORDERS (Leave unchecked for Sandbox Dry-Run)</span>
+              </label>
+            </div>
+
+            <div class="btn-row">
+              <button id="br-buy-btn" type="button" class="btn btn-bull btn-sm">1-Click BUY</button>
+              <button id="br-sell-btn" type="button" class="btn btn-bear btn-sm">1-Click SELL</button>
+              <button id="br-straddle-btn" type="button" class="btn btn-primary btn-sm">Sell ATM Straddle</button>
+              <button id="br-sl-cost-btn" type="button" class="btn btn-secondary btn-sm">SL to Cost</button>
+              <button id="br-panic-btn" type="button" class="btn btn-bear btn-sm">Square-Off All</button>
+            </div>
+            <div class="btn-row">
+              <button id="br-save-risk-btn" type="button" class="btn btn-secondary btn-sm">Save Kill-Switch Limits</button>
+              <button id="br-unlock-btn" type="button" class="btn btn-secondary btn-sm">Unlock Kill-Switch</button>
+            </div>
+          </div>
+
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+              <h3 style="margin:0;font-size:14.5px;font-weight:800;">Live WebSocket Market Feed (Click row to select)</h3>
+              <div style="display:flex;gap:6px;">
+                <input id="br-add-sym" class="input mono" type="text" placeholder="Add symbol (e.g. RELIANCE)" style="width:185px;padding:5px 8px;font-size:12px;">
+                <button id="br-add-sym-btn" type="button" class="btn btn-secondary btn-sm">+ Subscribe</button>
+              </div>
+            </div>
+            <div class="table-wrap" style="max-height:200px;">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Symbol</th><th class="num">LTP</th><th class="num">Chg %</th><th class="num">Bid / Ask</th><th class="num">Volume</th></tr>
+                </thead>
+                <tbody id="br-ticks-body"></tbody>
+              </table>
+            </div>
+
+            <h3 style="margin:14px 0 6px;font-size:14.5px;font-weight:800;">Deployed Options Algo Bots (Paper / Live WS)</h3>
+            <div class="table-wrap" style="max-height:170px;">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Strategy</th><th>Mode</th><th>Status</th><th class="num">Net MTM</th><th>Control</th></tr>
+                </thead>
+                <tbody id="br-algo-body"></tbody>
+              </table>
+            </div>
+
+            <h3 style="margin:14px 0 6px;font-size:14.5px;font-weight:800;">Open Socket Positions</h3>
+            <div class="table-wrap" style="max-height:170px;">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Symbol</th><th>Side</th><th class="num">Qty</th><th class="num">Avg</th><th class="num">LTP</th><th class="num">SL</th><th class="num">MTM</th></tr>
+                </thead>
+                <tbody id="br-pos-body"></tbody>
+              </table>
+            </div>
+
+            <h3 style="margin:14px 0 6px;font-size:14.5px;font-weight:800;">Order Audit Log (SQLite Persisted)</h3>
+            <div class="table-wrap" style="max-height:190px;">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Time</th><th>Symbol</th><th>Side</th><th class="num">Qty</th><th class="num">Fill</th><th>Mode</th></tr>
+                </thead>
+                <tbody id="br-orders-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   `;
 
   return renderLayout({
     basePath: './',
-    title: 'TradeSim Studio — Options Payoff, Strategy Backtester, Paper Replay & Trade Journal',
-    description: 'World-class browser trading workstation: Black-Scholes Options Payoff & POP%, Multi-Strategy Backtester, Bar-Replay Paper Trading, CSV Mistake Detector & 2026 F&O Charges Calculator.',
+    title: 'TradeSim Studio — Options Payoff, Strategy Backtester, Paper Replay, Trade Journal & Live Socket',
+    description: 'World-class browser trading workstation: Black-Scholes Options Payoff & POP%, Multi-Strategy Backtester, Bar-Replay Paper Trading, CSV Mistake Detector, 2026 F&O Charges & Live Broker Trade Socket.',
     canonicalPath: '/',
     activeNav: 'terminal',
     bodyContent: body
@@ -526,7 +795,7 @@ function buildSite() {
   ensureDir(DIST);
 
   copyFile(path.join(ROOT, 'src/styles/main.css'), path.join(DIST, 'assets/main.css'));
-  for (const jsFile of ['core.js', 'options-sim.js', 'backtester.js', 'paper-trader.js', 'journal.js', 'risk-calc.js']) {
+  for (const jsFile of ['core.js', 'options-sim.js', 'backtester.js', 'paper-trader.js', 'journal.js', 'risk-calc.js', 'broker-terminal.js']) {
     copyFile(path.join(ROOT, 'src/js', jsFile), path.join(DIST, 'assets/js', jsFile));
   }
   copyFile(
@@ -540,16 +809,22 @@ function buildSite() {
     {
       slug: 'broker-bridge',
       activeNav: 'bridge',
-      title: 'Phase-2 Architecture: BYO Broker WebSocket & Easy Order Terminal',
-      description: 'How TradeSim Studio connects to Zerodha Kite, DhanHQ, Upstox, or Fyers under SEBI April 2026 retail algo rules.',
+      title: 'Trade Socket, Database Architecture & Live Deployment Blueprint',
+      description: 'Production database design (SQLite → PostgreSQL + TimescaleDB + Redis), SEBI April 2026 Static-IP bridge, and user growth roadmap.',
       bodyHtml: `
-        <h2>1. Why Phase-2 Runs via BYO Broker Key + Static IP</h2>
-        <p>Under SEBI's retail algorithmic trading framework (mandatory from <strong>1 April 2026</strong>), automated or API-triggered broker orders must pass through a SEBI-registered broker with daily 2FA login, whitelisted <strong>Static IP</strong>, and exchange Algo ID tagging. Additionally, NSE/BSE real-time prices cannot be redistributed publicly without an authorized exchange data vendor license.</p>
-        <h2>2. Recommended Self-Hosted / Cloud Bridge Stack</h2>
+        <h2>1. Encrypted Trade Socket &amp; BYO Broker Bridge</h2>
+        <p>Included inside <code>backend/server.py</code> (FastAPI + WebSocket + Fernet Encrypted Vault). Supports Zerodha Kite v3, DhanHQ v2, Upstox v2/v3, FYERS v3, plus a zero-risk Sandbox WebSocket mode. Under SEBI's April 1, 2026 rules, live orders must originate from your whitelisted <strong>Static IP</strong> with daily broker 2FA login.</p>
+        <h2>2. Production Database Architecture</h2>
         <ul>
-          <li><strong>Connector Backend:</strong> Python FastAPI + WebSocket relay running on a Static-IP VPS or Cloud Run static egress IP.</li>
-          <li><strong>Supported Broker Adapters:</strong> Zerodha Kite Connect, DhanHQ Data/Trade API, Upstox API v2, FYERS API v3.</li>
-          <li><strong>Easy Order Punching Features:</strong> 1-click Straddle/Iron Condor Basket entry, instant SL-to-Cost, Trailing SL, and Automated Daily MTM Kill-Switch.</li>
+          <li><strong>Users, Broker Vault &amp; Orders (PostgreSQL):</strong> Stores accounts, Razorpay subscriptions, Fernet/KMS-encrypted daily tokens, and immutable order audit trails (currently backed by <code>backend/tradesim.db</code> SQLite for local testing).</li>
+          <li><strong>Historical OHLCV &amp; Options Chain (TimescaleDB / Parquet):</strong> Compressed 1-min and 5-min index/option candles for fast multi-year backtesting without bogging down transactional tables.</li>
+          <li><strong>Live WebSocket Ticks &amp; MTM Kill-Switch (Redis):</strong> Sub-millisecond in-memory LTP cache, open position MTM state, and daily max-loss kill-switch locks.</li>
+        </ul>
+        <h2>3. Live Hosting &amp; Compliant User Growth</h2>
+        <ul>
+          <li><strong>Frontend:</strong> Cloudflare Pages (<code>trade.yourdomain.in</code>, ₹0 unlimited bandwidth).</li>
+          <li><strong>Trade Socket Backend:</strong> Static-IP VPS (e.g. DigitalOcean/Hetzner/AWS Lightsail ₹500–₹1,000/mo) with Nginx TLS <code>wss://</code> reverse proxy.</li>
+          <li><strong>User Acquisition &amp; Ads:</strong> Publish free SEO tools (Options Payoff, 2026 STT Calculator, CSV Journal) + YouTube backtest/journal walkthroughs; for paid Google/Meta ads, clearly position as <em>Educational Simulation &amp; Analytics Software</em> (never stock tips) to comply with SEBI &amp; ad platform financial verification rules.</li>
         </ul>
       `
     },
