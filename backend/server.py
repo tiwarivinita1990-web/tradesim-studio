@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from brokers import exchange_zerodha_request_token, place_live_broker_order, verify_broker_connection
 from db import (
+    add_feedback_db,
     delete_market_dataset_db,
     delete_strategy_db,
     fetch_recent_orders,
@@ -18,6 +19,7 @@ from db import (
     get_database_stats_db,
     init_db,
     list_backtest_runs_db,
+    list_feedback_db,
     list_market_datasets_db,
     list_strategies_db,
     load_risk_state,
@@ -26,6 +28,7 @@ from db import (
     save_risk_state,
     upsert_market_dataset_and_bars,
     upsert_strategy,
+    upvote_feedback_db,
 )
 from market_db import ensure_seeded_market_database, generate_vix_spot_dataset, parse_csv_into_dataset
 from vault import clear_credentials, get_masked_credentials, load_credentials, save_credentials
@@ -988,6 +991,37 @@ def db_import_csv(req: MarketDbCsvImportRequest) -> Dict[str, Any]:
 def db_delete_dataset(dataset_key: str) -> Dict[str, Any]:
     delete_market_dataset_db(dataset_key)
     return {"ok": True, "stats": get_database_stats_db(), "datasets": list_market_datasets_db()}
+
+
+class FeedbackRequest(BaseModel):
+    project: str = "tradesim-studio"
+    pagePath: str = "/"
+    pageTitle: str = ""
+    author: str = "Guest User"
+    category: str = "bug"
+    sentiment: str = "improve"
+    rating: int = 5
+    comment: str
+
+
+@app.get("/api/feedback")
+def api_list_feedback(project: str = "tradesim-studio", limit: int = 50) -> Dict[str, Any]:
+    return {"ok": True, "items": list_feedback_db(project=project, limit=max(1, min(100, int(limit))))}
+
+
+@app.post("/api/feedback")
+def api_create_feedback(req: FeedbackRequest) -> Dict[str, Any]:
+    if not req.comment.strip():
+        raise HTTPException(status_code=400, detail="Comment cannot be empty")
+    return {"ok": True, "item": add_feedback_db(req.model_dump())}
+
+
+@app.post("/api/feedback/{item_id}/upvote")
+def api_upvote_feedback(item_id: int) -> Dict[str, Any]:
+    item = upvote_feedback_db(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Feedback item not found")
+    return {"ok": True, "item": item}
 
 
 @app.websocket("/ws/ticks")

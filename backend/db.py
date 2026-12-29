@@ -101,6 +101,21 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_spot_vix_key_ts
             ON spot_vix_bars (dataset_key, ts);
+
+            CREATE TABLE IF NOT EXISTS customer_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project TEXT NOT NULL,
+                page_path TEXT NOT NULL DEFAULT '/',
+                page_title TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL DEFAULT 'Guest User',
+                category TEXT NOT NULL DEFAULT 'bug',
+                sentiment TEXT NOT NULL DEFAULT 'improve',
+                rating INTEGER NOT NULL DEFAULT 5,
+                comment TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'Open',
+                upvotes INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             """
         )
 
@@ -328,5 +343,69 @@ def get_database_stats_db() -> Dict[str, Any]:
         "total_bars": int(bar_cnt),
         "saved_backtests": int(bt_cnt),
     }
+
+
+def list_feedback_db(project: str = "tradesim-studio", limit: int = 50) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, project, page_path AS pagePath, page_title AS pageTitle,
+                   author, category, sentiment, rating, comment, status, upvotes,
+                   created_at AS createdAt
+            FROM customer_feedback
+            WHERE project = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (project, int(limit)),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_feedback_db(data: Dict[str, Any]) -> Dict[str, Any]:
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO customer_feedback
+                (project, page_path, page_title, author, category, sentiment, rating, comment, status, upvotes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Open', 0, datetime('now'))
+            """,
+            (
+                str(data.get("project") or "tradesim-studio")[:64],
+                str(data.get("pagePath") or "/")[:240],
+                str(data.get("pageTitle") or "")[:200],
+                str(data.get("author") or "Guest User")[:80],
+                str(data.get("category") or "bug")[:32],
+                str(data.get("sentiment") or "improve")[:24],
+                max(1, min(5, int(data.get("rating") or 5))),
+                str(data.get("comment") or "")[:2000],
+            ),
+        )
+        row = conn.execute(
+            """
+            SELECT id, project, page_path AS pagePath, page_title AS pageTitle,
+                   author, category, sentiment, rating, comment, status, upvotes,
+                   created_at AS createdAt
+            FROM customer_feedback WHERE id = ?
+            """,
+            (cur.lastrowid,),
+        ).fetchone()
+    return dict(row)
+
+
+def upvote_feedback_db(item_id: int) -> Dict[str, Any] | None:
+    with get_conn() as conn:
+        conn.execute("UPDATE customer_feedback SET upvotes = upvotes + 1 WHERE id = ?", (int(item_id),))
+        row = conn.execute(
+            """
+            SELECT id, project, page_path AS pagePath, page_title AS pageTitle,
+                   author, category, sentiment, rating, comment, status, upvotes,
+                   created_at AS createdAt
+            FROM customer_feedback WHERE id = ?
+            """,
+            (int(item_id),),
+        ).fetchone()
+    return dict(row) if row else None
+
 
 

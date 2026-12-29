@@ -60,6 +60,8 @@ function renderLayout({ basePath, title, description, canonicalPath, activeNav, 
     ${bodyContent}
   </main>
 
+  <section id="customer-feedback-section" class="cpfb-section container" data-repo="tradesim-studio" data-project="TradeSim Studio" data-api-port="8000" data-lang="en" data-theme="dark"></section>
+
   <footer class="site-footer">
     <div class="container footer-inner">
       <div><strong>TradeSim Studio</strong> — Simulation, Backtesting, Trade Journal &amp; 2026 F&amp;O Risk Analytics. Educational software only — not SEBI investment advice.</div>
@@ -83,6 +85,7 @@ function renderLayout({ basePath, title, description, canonicalPath, activeNav, 
   <script src="${basePath}assets/js/journal.js"></script>
   <script src="${basePath}assets/js/risk-calc.js"></script>
   <script src="${basePath}assets/js/broker-terminal.js"></script>
+  <script src="${basePath}assets/js/feedback-widget.js" defer></script>
   <script>
     document.addEventListener('DOMContentLoaded', function () {
       if (!window.TradeSim) return;
@@ -993,7 +996,7 @@ function buildSite() {
   ensureDir(DIST);
 
   copyFile(path.join(ROOT, 'src/styles/main.css'), path.join(DIST, 'assets/main.css'));
-  for (const jsFile of ['core.js', 'market-archive.js', 'options-sim.js', 'backtester.js', 'paper-trader.js', 'journal.js', 'risk-calc.js', 'broker-terminal.js']) {
+  for (const jsFile of ['core.js', 'market-archive.js', 'options-sim.js', 'backtester.js', 'paper-trader.js', 'journal.js', 'risk-calc.js', 'broker-terminal.js', 'feedback-widget.js']) {
     copyFile(path.join(ROOT, 'src/js', jsFile), path.join(DIST, 'assets/js', jsFile));
   }
   const dbSrcDir = path.join(ROOT, 'src/data/db');
