@@ -83,7 +83,7 @@ window.TradeSim = window.TradeSim || {};
     };
   };
 
-  // Seeded deterministic PRNG for realistic multi-session market datasets
+  // Seeded deterministic PRNG + Box-Muller Gaussian for coupled VIX-Spot simulation
   function makeRng(seed) {
     let s = seed >>> 0;
     return function () {
@@ -92,59 +92,185 @@ window.TradeSim = window.TradeSim || {};
     };
   }
 
-  TS.getBuiltInDataset = function (key) {
-    const configs = {
-      'NIFTY_5M': { label: 'NIFTY 50 (5-Min Intraday • 15 Sessions)', base: 25180, vol: 26, bars: 450, isIntraday: true, seed: 202612 },
-      'BANKNIFTY_5M': { label: 'BANK NIFTY (5-Min Intraday • 15 Sessions)', base: 53650, vol: 62, bars: 450, isIntraday: true, seed: 202699 },
-      'NIFTY_DAILY': { label: 'NIFTY 50 (Daily Swing • 220 Trading Days)', base: 23400, vol: 175, bars: 220, isIntraday: false, seed: 202601 }
+  function makeGauss(rng) {
+    return function () {
+      const u1 = Math.max(1e-7, rng());
+      const u2 = rng();
+      return Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
     };
-    const cfg = configs[key] || configs.NIFTY_5M;
-    const rng = makeRng(cfg.seed);
-    const series = [];
+  }
 
-    let price = cfg.base;
-    let trend = 0;
-    // Start Dec 1, 2026 09:15 IST in UTC epoch seconds (approximate clean trading timestamps for LightweightCharts)
-    let curTs = Math.floor(Date.UTC(2026, 10, 2, 3, 45, 0) / 1000);
-    let sessionBars = 0;
-
-    for (let i = 0; i < cfg.bars; i++) {
-      if (i % 28 === 0) {
-        trend = (rng() - 0.46) * (cfg.vol * 0.25);
-      }
-      const open = price;
-      const shock = (rng() - 0.49) * cfg.vol + trend;
-      const close = Math.max(100, Number((open + shock).toFixed(2)));
-      const wickUp = rng() * cfg.vol * 0.65;
-      const wickDown = rng() * cfg.vol * 0.65;
-      const high = Number((Math.max(open, close) + wickUp).toFixed(2));
-      const low = Number((Math.min(open, close) - wickDown).toFixed(2));
-
-      series.push({
-        time: curTs,
-        open,
-        high,
-        low,
-        close,
-        label: new Date(curTs * 1000).toISOString().slice(0, cfg.isIntraday ? 16 : 10).replace('T', ' ')
-      });
-
-      price = close;
-      if (cfg.isIntraday) {
-        sessionBars++;
-        if (sessionBars >= 30) {
-          // Jump to next trading day 09:15 IST + small gap
-          sessionBars = 0;
-          curTs += 18 * 3600;
-          price = Number((price + (rng() - 0.48) * cfg.vol * 1.4).toFixed(2));
-        } else {
-          curTs += 300; // 5 min
-        }
-      } else {
-        curTs += 86400;
-      }
+  // Empirical NSE Option Skew & Intraday IV Crush (OTM Puts carry steeper IV skew than OTM Calls)
+  TS.calcSkewedIv = function (atmVix, spot, strike, optType, fracOfDay = 0.5, dte = 3) {
+    const base = Math.max(6.5, Number(atmVix) || 14.5);
+    const pctMoneyness = (spot - strike) / Math.max(1, spot); // +ve below spot (OTM PE), -ve above spot (OTM CE)
+    let skewAdj = 0;
+    if (pctMoneyness > 0) {
+      skewAdj = Math.min(8.5, pctMoneyness * 145.0);
+    } else {
+      const callOtm = Math.abs(pctMoneyness);
+      skewAdj = callOtm > 0.015 ? Math.min(3.5, (callOtm - 0.015) * 65.0) : -Math.min(1.1, callOtm * 45.0);
     }
-    return { meta: cfg, bars: series };
+    const expiryCrush = dte <= 1 ? (1.0 - Math.max(0, Math.min(0.11, fracOfDay * 0.10))) : (1.0 - fracOfDay * 0.03);
+    return Math.max(6.0, (base + skewAdj) * expiryCrush);
+  };
+
+  TS.DB_REGIMES = {
+    ALL_WEATHER: { label: 'All-Weather Mixed Market', vixMean: 14.8, vixVol: 2.2, rho: -0.68, jumpProb: 0.025, drift: 0.08, vrpScale: 0.80 },
+    CALM_LOW_VIX: { label: 'Low-VIX Rangebound (<13)', vixMean: 11.8, vixVol: 1.0, rho: -0.52, jumpProb: 0.004, drift: 0.09, vrpScale: 0.74 },
+    CRASH_SPIKE: { label: 'Crash & VIX Spike (15→29)', vixMean: 21.5, vixVol: 4.0, rho: -0.78, jumpProb: 0.10, drift: -0.14, vrpScale: 1.18 },
+    TRENDING_BULL: { label: 'Steady Bull Trend (VIX 13.5)', vixMean: 13.6, vixVol: 1.8, rho: -0.58, jumpProb: 0.015, drift: 0.18, vrpScale: 0.85 }
+  };
+
+  TS.generateVixSpotDatabase = function (opts = {}) {
+    const symbol = (opts.symbol || 'NIFTY').toUpperCase();
+    const regimeKey = (opts.regime || 'ALL_WEATHER').toUpperCase();
+    const preset = TS.DB_REGIMES[regimeKey] || TS.DB_REGIMES.ALL_WEATHER;
+    const metaSpec = TS.INDICES[symbol] || TS.INDICES.NIFTY;
+    const sessions = Math.max(5, Math.min(260, parseInt(opts.sessions, 10) || 60));
+    const startSpot = Math.max(500, Number(opts.startSpot) || metaSpec.defaultSpot);
+    const thetaVix = Math.max(8, Math.min(40, Number(opts.vixMean ?? preset.vixMean)));
+    const sigVix = Math.max(0.4, Number(opts.vixVol ?? preset.vixVol));
+    const corr = Math.max(-0.92, Math.min(-0.15, Number(opts.rho ?? preset.rho)));
+    const vrpScale = preset.vrpScale || 0.82;
+    const seed = parseInt(opts.seed, 10) || (Math.round(startSpot) + sessions * 31 + regimeKey.length * 97);
+
+    const rng = makeRng(seed);
+    const gauss = makeGauss(rng);
+    const BARS_PER_DAY = 40;
+    const dtDay = 1 / 252;
+    const dtBar = dtDay / BARS_PER_DAY;
+    const kappa = 3.2;
+    const orth = Math.sqrt(Math.max(0, 1 - corr * corr));
+
+    let spot = startSpot;
+    let vix = thetaVix;
+    let curMs = Date.UTC(2026, 11, 24, 3, 45, 0) - Math.round(sessions * 1.44) * 86400000;
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    const bars = [];
+    const sessionList = [];
+    let vixMin = vix, vixMax = vix, vixSum = 0;
+
+    for (let sIdx = 0; sIdx < sessions; sIdx++) {
+      let dtObj = new Date(curMs);
+      while (dtObj.getUTCDay() === 0 || dtObj.getUTCDay() === 6) {
+        curMs += 86400000;
+        dtObj = new Date(curMs);
+      }
+      const wDay = dtObj.getUTCDay(); // 1..5
+      const dayName = weekdays[wDay - 1] || 'Mon';
+      const dte = symbol.startsWith('NIFTY') ? ((2 - wDay + 7) % 7) : ((3 - wDay + 7) % 7);
+      const tradeDate = dtObj.toISOString().slice(0, 10);
+      const monthKey = `${monthNames[dtObj.getUTCMonth()]} ${dtObj.getUTCFullYear()}`;
+
+      const zGap = gauss();
+      const zVgap = corr * zGap + orth * gauss();
+      const isEvent = rng() < preset.jumpProb;
+      let gapRet = 0;
+      if (isEvent) {
+        const dir = rng() < 0.72 ? -1 : 1;
+        gapRet = dir * (0.008 + rng() * 0.012);
+        vix += dir < 0 ? 4.5 : 2.2;
+      } else {
+        gapRet = ((vix * vrpScale) / 100) * Math.sqrt(dtDay) * 0.50 * zGap;
+        vix += kappa * (thetaVix - vix) * (dtDay * 0.5) + sigVix * Math.sqrt(dtDay) * zVgap;
+      }
+      vix = Math.max(8.5, Math.min(42.0, vix));
+      spot = Math.max(500, spot * (1 + gapRet));
+
+      const sessBars = [];
+      let sHigh = spot, sLow = spot;
+      const sOpen = spot;
+      const sOpenTs = Math.floor(Date.UTC(dtObj.getUTCFullYear(), dtObj.getUTCMonth(), dtObj.getUTCDate(), 3, 45, 0) / 1000);
+
+      for (let b = 0; b < BARS_PER_DAY; b++) {
+        const frac = b / (BARS_PER_DAY - 1);
+        const uMult = frac < 0.16 ? 1.35 : frac > 0.82 ? 1.20 : 0.76;
+        const zSpot = gauss();
+        const zVix = corr * zSpot + orth * gauss();
+        const sigmaBar = ((vix * vrpScale) / 100) * Math.sqrt(dtBar) * uMult;
+
+        const barOpen = spot;
+        const ret = preset.drift * dtBar + sigmaBar * zSpot;
+        const barClose = Math.max(500, Number((barOpen * (1 + ret)).toFixed(2)));
+        const barHigh = Number((Math.max(barOpen, barClose) + Math.abs(gauss() * 0.35 * sigmaBar * barOpen)).toFixed(2));
+        const barLow = Number((Math.min(barOpen, barClose) - Math.abs(gauss() * 0.35 * sigmaBar * barOpen)).toFixed(2));
+
+        let dv = kappa * (thetaVix - vix) * dtBar + sigVix * Math.sqrt(dtBar) * Math.sqrt(Math.max(0.5, vix / 15)) * zVix;
+        if (dte === 0 && b > 24 && ret > -0.002) dv -= 0.04;
+        vix = Number(Math.max(8.5, Math.min(44.0, vix + dv)).toFixed(2));
+
+        vixMin = Math.min(vixMin, vix);
+        vixMax = Math.max(vixMax, vix);
+        vixSum += vix;
+
+        sHigh = Math.max(sHigh, barHigh);
+        sLow = Math.min(sLow, barLow);
+        const barTs = sOpenTs + Math.round(b * 560);
+        const barObj = {
+          time: barTs,
+          open: Number(barOpen.toFixed(2)),
+          high: barHigh,
+          low: barLow,
+          close: barClose,
+          india_vix: vix,
+          trade_date: tradeDate,
+          day_of_week: dayName,
+          dte,
+          label: `${tradeDate} ${String(9 + Math.floor((15 + b * 9.3) / 60)).padStart(2, '0')}:${String(Math.floor((15 + b * 9.3) % 60)).padStart(2, '0')}`
+        };
+        bars.push(barObj);
+        sessBars.push(barObj);
+        spot = barClose;
+      }
+
+      sessionList.push({
+        tradeDate,
+        monthKey,
+        dayName,
+        dte,
+        openTs: sOpenTs,
+        open: Number(sOpen.toFixed(2)),
+        high: Number(sHigh.toFixed(2)),
+        low: Number(sLow.toFixed(2)),
+        close: spot,
+        openVix: sessBars[0].india_vix,
+        closeVix: sessBars[sessBars.length - 1].india_vix,
+        bars: sessBars
+      });
+      curMs += 86400000;
+    }
+
+    return {
+      meta: {
+        dataset_key: `SYNTH_${symbol}_${regimeKey}_${sessions}D`,
+        name: `${symbol} • ${preset.label} (${sessions}d)`,
+        symbol,
+        sessions,
+        bar_count: bars.length,
+        vix_mean: Number((vixSum / Math.max(1, bars.length)).toFixed(2)),
+        vix_min: Number(vixMin.toFixed(2)),
+        vix_max: Number(vixMax.toFixed(2)),
+        rho: corr
+      },
+      bars,
+      sessions: sessionList
+    };
+  };
+
+  TS.getBuiltInDataset = function (key) {
+    if (key === 'BANKNIFTY_5M') {
+      const db = TS.generateVixSpotDatabase({ symbol: 'BANKNIFTY', sessions: 15, startSpot: 53650, regime: 'ALL_WEATHER', seed: 202602 });
+      return { meta: { label: 'BANK NIFTY • VIX-Coupled 15 Sessions', ...db.meta }, bars: db.bars };
+    }
+    if (key === 'NIFTY_DAILY') {
+      const db = TS.generateVixSpotDatabase({ symbol: 'NIFTY', sessions: 60, startSpot: 23400, regime: 'TRENDING_BULL', seed: 202609 });
+      return { meta: { label: 'NIFTY 50 • 60-Session Bull + VIX Series', ...db.meta }, bars: db.bars.filter((_, i) => i % 10 === 0) };
+    }
+    const db = TS.generateVixSpotDatabase({ symbol: 'NIFTY', sessions: 15, startSpot: 25180, regime: 'ALL_WEATHER', seed: 202601 });
+    return { meta: { label: 'NIFTY 50 • VIX-Coupled 15 Sessions', ...db.meta }, bars: db.bars };
   };
 
   TS.parseCsvLines = function (text) {

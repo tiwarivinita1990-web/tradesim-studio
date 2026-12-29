@@ -283,7 +283,13 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body || {})
       });
-      const data = await r.json();
+      const raw = await r.text();
+      let data = {};
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch (_) {
+        data = { detail: raw ? raw.slice(0, 140) : `HTTP ${r.status}` };
+      }
       if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
       return data;
     }
@@ -391,6 +397,8 @@
           type: l.type,
           strikeMode: l.strike_mode || 'ATM',
           strikeOffset: l.strike_offset || 0,
+          pctOffset: l.pct_offset || 0,
+          straddleMult: l.straddle_mult || 0,
           targetPremium: l.target_premium || 100,
           targetDelta: l.target_delta || 0.25
         });
@@ -584,6 +592,85 @@
       symIn.value = sym;
       addSymIn.value = '';
     });
+
+    // TradingView / Chartink Webhook endpoint sync & test dispatcher
+    const tvUrlIn = document.getElementById('br-tv-url');
+    const tvSecretIn = document.getElementById('br-tv-secret');
+    const tvPayloadIn = document.getElementById('br-tv-payload');
+    const tvTestBtn = document.getElementById('br-tv-test-btn');
+
+    function syncWebhookUrl() {
+      if (tvUrlIn) tvUrlIn.value = `${baseHttp()}/api/webhook/tradingview`;
+    }
+    syncWebhookUrl();
+    if (bridgeUrlIn) {
+      bridgeUrlIn.addEventListener('input', syncWebhookUrl);
+    }
+
+    if (tvTestBtn) {
+      tvTestBtn.addEventListener('click', async () => {
+        let payload;
+        try {
+          payload = JSON.parse((tvPayloadIn && tvPayloadIn.value) || '{}');
+        } catch (err) {
+          showBanner('error', `Invalid Webhook JSON payload: ${err.message}`);
+          return;
+        }
+        const secret = (tvSecretIn && tvSecretIn.value ? tvSecretIn.value : 'TRADESIM-LOCAL-WEBHOOK').trim();
+        payload.secret = secret;
+        const action = String(payload.action || 'BUY').toUpperCase();
+        const symbol = String(payload.symbol || symIn.value || 'NIFTY 25500 CE').trim().toUpperCase();
+        const qty = Math.max(1, parseInt(payload.qty, 10) || parseInt(qtyIn.value, 10) || 65);
+        const slPts = Number(payload.sl_points) || 0;
+        const tpPts = Number(payload.tp_points) || 0;
+        const tag = String(payload.tag || 'TradingView').slice(0, 12);
+
+        if (useLocalFallback) {
+          if (secret !== 'TRADESIM-LOCAL-WEBHOOK') {
+            showBanner('error', 'Invalid webhook secret token.');
+            return;
+          }
+          if (action === 'EXIT') {
+            const existing = fallbackState.portfolio.positions.find((p) => p.symbol === symbol);
+            if (!existing) {
+              showBanner('warn', `Sandbox Webhook: no open position for ${symbol} to exit.`);
+              return;
+            }
+            fallbackPlaceOrder(
+              { symbol, side: existing.side === 'BUY' ? 'SELL' : 'BUY', qty: existing.qty, price: existing.ltp },
+              { mode_label: `TV-WEBHOOK (${tag})` }
+            );
+          } else if (action === 'BUY' || action === 'SELL') {
+            fallbackPlaceOrder(
+              { symbol, side: action, qty, price: 150, sl_points: slPts, tp_points: tpPts },
+              { mode_label: `TV-WEBHOOK (${tag})` }
+            );
+          } else {
+            showBanner('error', 'Action must be BUY, SELL, or EXIT.');
+            return;
+          }
+          renderSnapshot(fallbackState.ticks, fallbackState.portfolio);
+          showBanner('ok', `Sandbox Webhook executed: ${action} ${qty} ${symbol} [${tag}].`);
+          return;
+        }
+
+        try {
+          const res = await apiPost('/api/webhook/tradingview', {
+            secret,
+            symbol,
+            action,
+            qty,
+            sl_points: slPts,
+            tp_points: tpPts,
+            tag: String(payload.tag || 'TradingView')
+          });
+          renderSnapshot(null, res.portfolio);
+          showBanner('ok', res.message || `Webhook executed: ${action} ${qty} ${symbol} (${res.order?.order_id || 'OK'}).`);
+        } catch (e) {
+          showBanner('error', e.message);
+        }
+      });
+    }
 
     // Only auto-connect local Trade Socket when running on localhost / 127.0.0.1; on static GitHub Pages start clean Sandbox WS cleanly
     if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {

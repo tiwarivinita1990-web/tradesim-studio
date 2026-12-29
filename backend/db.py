@@ -62,6 +62,45 @@ def init_db() -> None:
                 summary_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS market_datasets (
+                dataset_key TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                sessions INTEGER NOT NULL,
+                bar_count INTEGER NOT NULL,
+                vix_mean REAL NOT NULL,
+                vix_min REAL NOT NULL,
+                vix_max REAL NOT NULL,
+                spot_start REAL NOT NULL,
+                spot_end REAL NOT NULL,
+                rho REAL NOT NULL DEFAULT -0.68,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS spot_vix_bars (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dataset_key TEXT NOT NULL,
+                bar_idx INTEGER NOT NULL,
+                ts INTEGER NOT NULL,
+                trade_date TEXT NOT NULL,
+                bar_time TEXT NOT NULL,
+                day_of_week TEXT NOT NULL,
+                dte INTEGER NOT NULL,
+                is_expiry INTEGER NOT NULL DEFAULT 0,
+                open REAL NOT NULL,
+                high REAL NOT NULL,
+                low REAL NOT NULL,
+                close REAL NOT NULL,
+                volume INTEGER NOT NULL,
+                india_vix REAL NOT NULL,
+                regime TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_spot_vix_key_ts
+            ON spot_vix_bars (dataset_key, ts);
             """
         )
 
@@ -169,4 +208,125 @@ def list_backtest_runs_db(limit: int = 20) -> List[Dict[str, Any]]:
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def upsert_market_dataset_and_bars(meta: Dict[str, Any], bars: List[Dict[str, Any]]) -> None:
+    key = meta["dataset_key"]
+    with get_conn() as conn:
+        conn.execute("DELETE FROM spot_vix_bars WHERE dataset_key = ?", (key,))
+        conn.execute(
+            """
+            INSERT INTO market_datasets (
+                dataset_key, name, symbol, timeframe, source_type, sessions, bar_count,
+                vix_mean, vix_min, vix_max, spot_start, spot_end, rho, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(dataset_key) DO UPDATE SET
+                name = excluded.name,
+                symbol = excluded.symbol,
+                timeframe = excluded.timeframe,
+                source_type = excluded.source_type,
+                sessions = excluded.sessions,
+                bar_count = excluded.bar_count,
+                vix_mean = excluded.vix_mean,
+                vix_min = excluded.vix_min,
+                vix_max = excluded.vix_max,
+                spot_start = excluded.spot_start,
+                spot_end = excluded.spot_end,
+                rho = excluded.rho,
+                created_at = excluded.created_at
+            """,
+            (
+                key,
+                meta["name"],
+                meta["symbol"],
+                meta["timeframe"],
+                meta["source_type"],
+                int(meta["sessions"]),
+                int(meta["bar_count"]),
+                float(meta["vix_mean"]),
+                float(meta["vix_min"]),
+                float(meta["vix_max"]),
+                float(meta["spot_start"]),
+                float(meta["spot_end"]),
+                float(meta.get("rho", -0.68)),
+                meta["created_at"],
+            ),
+        )
+        conn.executemany(
+            """
+            INSERT INTO spot_vix_bars (
+                dataset_key, bar_idx, ts, trade_date, bar_time, day_of_week,
+                dte, is_expiry, open, high, low, close, volume, india_vix, regime
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    key,
+                    int(b["bar_idx"]),
+                    int(b["ts"]),
+                    b["trade_date"],
+                    b["bar_time"],
+                    b["day_of_week"],
+                    int(b["dte"]),
+                    int(b["is_expiry"]),
+                    float(b["open"]),
+                    float(b["high"]),
+                    float(b["low"]),
+                    float(b["close"]),
+                    int(b["volume"]),
+                    float(b["india_vix"]),
+                    b["regime"],
+                )
+                for b in bars
+            ],
+        )
+
+
+def list_market_datasets_db() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM market_datasets ORDER BY created_at DESC, dataset_key ASC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def fetch_spot_vix_bars_db(dataset_key: str, limit: int = 12000) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        total_row = conn.execute("SELECT COUNT(*) AS c FROM spot_vix_bars WHERE dataset_key = ?", (dataset_key,)).fetchone()
+        total = int(total_row["c"]) if total_row else 0
+        offset = max(0, total - int(limit))
+        rows = conn.execute(
+            """
+            SELECT bar_idx, ts, trade_date, bar_time, day_of_week, dte, is_expiry,
+                   open, high, low, close, volume, india_vix, regime
+            FROM spot_vix_bars
+            WHERE dataset_key = ?
+            ORDER BY ts ASC
+            LIMIT ? OFFSET ?
+            """,
+            (dataset_key, int(limit), offset),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def delete_market_dataset_db(dataset_key: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM spot_vix_bars WHERE dataset_key = ?", (dataset_key,))
+        conn.execute("DELETE FROM market_datasets WHERE dataset_key = ?", (dataset_key,))
+
+
+def get_database_stats_db() -> Dict[str, Any]:
+    size_kb = round(DB_PATH.stat().st_size / 1024.0, 1) if DB_PATH.exists() else 0.0
+    with get_conn() as conn:
+        ds_cnt = conn.execute("SELECT COUNT(*) AS c FROM market_datasets").fetchone()["c"]
+        bar_cnt = conn.execute("SELECT COUNT(*) AS c FROM spot_vix_bars").fetchone()["c"]
+        bt_cnt = conn.execute("SELECT COUNT(*) AS c FROM backtest_runs").fetchone()["c"]
+    return {
+        "db_file": DB_PATH.name,
+        "size_kb": size_kb,
+        "datasets": int(ds_cnt),
+        "total_bars": int(bar_cnt),
+        "saved_backtests": int(bt_cnt),
+    }
+
 

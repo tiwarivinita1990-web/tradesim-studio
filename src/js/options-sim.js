@@ -48,7 +48,7 @@
     if (leg.strikeMode === 'PREMIUM') {
       const target = Math.max(5, Number(leg.targetPremium) || 100);
       let bestDiff = Infinity;
-      for (let i = -20; i <= 20; i++) {
+      for (let i = -22; i <= 22; i++) {
         const k = atm + i * step;
         if (k <= 0) continue;
         const p = bsPriceAndGreeks(spot, k, T, 0.07, sigma, leg.type).price;
@@ -61,7 +61,7 @@
     } else if (leg.strikeMode === 'DELTA') {
       const targetD = Math.min(0.95, Math.max(0.05, Number(leg.targetDelta) || 0.25));
       let bestDiff = Infinity;
-      for (let i = -20; i <= 20; i++) {
+      for (let i = -22; i <= 22; i++) {
         const k = atm + i * step;
         if (k <= 0) continue;
         const d = Math.abs(bsPriceAndGreeks(spot, k, T, 0.07, sigma, leg.type).delta);
@@ -71,6 +71,16 @@
           chosenStrike = k;
         }
       }
+    } else if (leg.strikeMode === 'ATM_PCT') {
+      const pct = Number(leg.pctOffset) || 0;
+      const rawK = spot * (1 + pct / 100);
+      chosenStrike = Math.round(rawK / step) * step;
+    } else if (leg.strikeMode === 'STRADDLE_WIDTH') {
+      const ceAtm = bsPriceAndGreeks(spot, atm, T, 0.07, sigma, 'CE').price;
+      const peAtm = bsPriceAndGreeks(spot, atm, T, 0.07, sigma, 'PE').price;
+      const straddleWidth = ceAtm + peAtm;
+      const mult = Number(leg.straddleMult) || 0;
+      chosenStrike = Math.round((atm + mult * straddleWidth) / step) * step;
     } else {
       chosenStrike = atm + (Number(leg.strikeOffset) || 0);
     }
@@ -79,13 +89,58 @@
     return {
       strike: Math.round(chosenStrike),
       price: Math.max(1, Number(bs.price.toFixed(1))),
-      delta: Number(bs.delta.toFixed(2))
+      delta: Number(bs.delta.toFixed(2)),
+      thetaDaily: Number(bs.thetaDaily.toFixed(2))
+    };
+  }
+
+  // Approximate SPAN + Exposure margin model with spread hedge relief (matching Indian broker margin rules)
+  function estimateStrategyMargin(underlying, spot, legs) {
+    const meta = TS.INDICES[underlying] || TS.INDICES.NIFTY;
+    const lotVal = Math.max(500000, spot * meta.lotSize);
+    const baseShortPerLot = Math.round(lotVal * 0.088); // ~₹1.45L on NIFTY (16.5L contract)
+    let shortCeLots = 0, buyCeLots = 0, shortPeLots = 0, buyPeLots = 0;
+    let buyCash = 0, sellCredit = 0;
+
+    legs.forEach((l) => {
+      const qty = (l.lots || 1) * meta.lotSize;
+      const premVal = (l.entry || 0) * qty;
+      if (l.side === 'SELL') {
+        sellCredit += premVal;
+        if (l.type === 'CE') shortCeLots += l.lots || 1;
+        else shortPeLots += l.lots || 1;
+      } else {
+        buyCash += premVal;
+        if (l.type === 'CE') buyCeLots += l.lots || 1;
+        else buyPeLots += l.lots || 1;
+      }
+    });
+
+    const hedgedCe = Math.min(shortCeLots, buyCeLots);
+    const nakedCe = Math.max(0, shortCeLots - hedgedCe);
+    const hedgedPe = Math.min(shortPeLots, buyPeLots);
+    const nakedPe = Math.max(0, shortPeLots - hedgedPe);
+
+    // Combined short straddle/strangle gets minor second-side hedge relief (~25%)
+    const pairedShort = Math.min(nakedCe, nakedPe);
+    const singleShort = Math.max(nakedCe, nakedPe) - pairedShort;
+
+    const hedgedMargin = (hedgedCe + hedgedPe) * Math.round(baseShortPerLot * 0.34);
+    const nakedMargin = pairedShort * Math.round(baseShortPerLot * 1.55) + singleShort * baseShortPerLot;
+    const totalMargin = Math.max(buyCash, Math.round(hedgedMargin + nakedMargin + Math.max(0, buyCash - sellCredit)));
+
+    return {
+      totalMargin,
+      netPremiumCashflow: Math.round(sellCredit - buyCash) // +ve Credit, -ve Debit
     };
   }
 
   TS.normCdf = normCdf;
   TS.bsPriceAndGreeks = bsPriceAndGreeks;
   TS.resolveStrikeForLeg = resolveStrikeForLeg;
+  TS.estimateStrategyMargin = estimateStrategyMargin;
+
+  const SAVED_STRATS_KEY = 'tradesim_saved_strategies_v2';
 
   TS.initOptionsSim = function () {
     const root = document.getElementById('panel-options');
@@ -106,7 +161,27 @@
     const exitTimeIn = document.getElementById('opt-exit-time');
     const overallSlIn = document.getElementById('opt-overall-sl');
     const overallTpIn = document.getElementById('opt-overall-tp');
+    const sqOffModeSel = document.getElementById('opt-sqoff-mode');
+    const lockTriggerIn = document.getElementById('opt-lock-trigger');
+    const lockMinIn = document.getElementById('opt-lock-min');
+    const slippageSel = document.getElementById('opt-slippage');
     const slToCostIn = document.getElementById('opt-sl-to-cost');
+
+    const dayChecks = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].map((d) => ({
+      day: d,
+      el: document.getElementById(`opt-day-${d.toLowerCase()}`)
+    }));
+    const expiryOnlyBtn = document.getElementById('opt-expiry-only-btn');
+
+    const savedSel = document.getElementById('opt-saved-sel');
+    const saveStratBtn = document.getElementById('opt-save-strat-btn');
+    const exportJsonBtn = document.getElementById('opt-export-json-btn');
+    const importJsonIn = document.getElementById('opt-import-json-in');
+
+    const chainToggleBtn = document.getElementById('opt-chain-toggle');
+    const chainDrawer = document.getElementById('opt-chain-drawer');
+    const chainBody = document.getElementById('opt-chain-body');
+
     const toBacktestBtn = document.getElementById('opt-to-backtest-btn');
     const deployPaperBtn = document.getElementById('opt-deploy-paper-btn');
     const deployLiveBtn = document.getElementById('opt-deploy-live-btn');
@@ -116,6 +191,8 @@
     const kpiBreakeven = document.getElementById('opt-breakeven');
     const kpiPop = document.getElementById('opt-pop');
     const kpiGreeks = document.getElementById('opt-net-greeks');
+    const kpiMargin = document.getElementById('opt-est-margin');
+    const kpiPremium = document.getElementById('opt-net-premium');
 
     let currentIdx = 'NIFTY';
     let legs = [];
@@ -134,6 +211,26 @@
       return leg;
     }
 
+    function makeLeg(overrides) {
+      return syncLegResolution({
+        side: 'SELL',
+        type: 'CE',
+        strikeMode: 'ATM',
+        strikeOffset: 0,
+        pctOffset: 0,
+        straddleMult: 0,
+        waitTradePct: 0,
+        targetPremium: 110,
+        targetDelta: 0.30,
+        lots: 1,
+        slPct: 25,
+        tpPct: 60,
+        trailPct: 15,
+        reentryMax: 0,
+        ...overrides
+      });
+    }
+
     function loadStrategyPreset(preset) {
       const meta = TS.INDICES[currentIdx];
       const step = meta.strikeStep;
@@ -141,28 +238,28 @@
       if (preset === 'straddle') {
         if (stratNameIn) stratNameIn.value = '09:20 ATM Short Straddle (25% SL)';
         legs = [
-          syncLegResolution({ side: 'SELL', type: 'CE', strikeMode: 'ATM', strikeOffset: 0, targetPremium: 135, targetDelta: 0.50, lots: 1, slPct: 25, tpPct: 70, trailPct: 15, reentryMax: 1 }),
-          syncLegResolution({ side: 'SELL', type: 'PE', strikeMode: 'ATM', strikeOffset: 0, targetPremium: 135, targetDelta: 0.50, lots: 1, slPct: 25, tpPct: 70, trailPct: 15, reentryMax: 1 })
+          makeLeg({ side: 'SELL', type: 'CE', strikeMode: 'ATM', strikeOffset: 0, slPct: 25, tpPct: 70, trailPct: 15, reentryMax: 1 }),
+          makeLeg({ side: 'SELL', type: 'PE', strikeMode: 'ATM', strikeOffset: 0, slPct: 25, tpPct: 70, trailPct: 15, reentryMax: 1 })
         ];
       } else if (preset === 'iron-condor') {
         if (stratNameIn) stratNameIn.value = 'Weekly Iron Condor Hedge';
         legs = [
-          syncLegResolution({ side: 'SELL', type: 'CE', strikeMode: 'ATM', strikeOffset: step * 3, targetPremium: 80, targetDelta: 0.25, lots: 1, slPct: 35, tpPct: 75, trailPct: 10, reentryMax: 0 }),
-          syncLegResolution({ side: 'BUY', type: 'CE', strikeMode: 'ATM', strikeOffset: step * 6, targetPremium: 30, targetDelta: 0.10, lots: 1, slPct: 0, tpPct: 0, trailPct: 0, reentryMax: 0 }),
-          syncLegResolution({ side: 'SELL', type: 'PE', strikeMode: 'ATM', strikeOffset: -step * 3, targetPremium: 80, targetDelta: 0.25, lots: 1, slPct: 35, tpPct: 75, trailPct: 10, reentryMax: 0 }),
-          syncLegResolution({ side: 'BUY', type: 'PE', strikeMode: 'ATM', strikeOffset: -step * 6, targetPremium: 30, targetDelta: 0.10, lots: 1, slPct: 0, tpPct: 0, trailPct: 0, reentryMax: 0 })
+          makeLeg({ side: 'SELL', type: 'CE', strikeMode: 'STRADDLE_WIDTH', straddleMult: 1.0, slPct: 60, tpPct: 80, trailPct: 0 }),
+          makeLeg({ side: 'BUY', type: 'CE', strikeMode: 'STRADDLE_WIDTH', straddleMult: 2.0, slPct: 0, tpPct: 0, trailPct: 0 }),
+          makeLeg({ side: 'SELL', type: 'PE', strikeMode: 'STRADDLE_WIDTH', straddleMult: -1.0, slPct: 60, tpPct: 80, trailPct: 0 }),
+          makeLeg({ side: 'BUY', type: 'PE', strikeMode: 'STRADDLE_WIDTH', straddleMult: -2.0, slPct: 0, tpPct: 0, trailPct: 0 })
         ];
       } else if (preset === 'bull-call') {
         if (stratNameIn) stratNameIn.value = 'Intraday Bull Call Debit Spread';
         legs = [
-          syncLegResolution({ side: 'BUY', type: 'CE', strikeMode: 'ATM', strikeOffset: 0, targetPremium: 140, targetDelta: 0.50, lots: 1, slPct: 30, tpPct: 60, trailPct: 15, reentryMax: 0 }),
-          syncLegResolution({ side: 'SELL', type: 'CE', strikeMode: 'ATM', strikeOffset: step * 4, targetPremium: 55, targetDelta: 0.25, lots: 1, slPct: 40, tpPct: 80, trailPct: 0, reentryMax: 0 })
+          makeLeg({ side: 'BUY', type: 'CE', strikeMode: 'ATM', strikeOffset: 0, slPct: 30, tpPct: 60, trailPct: 15 }),
+          makeLeg({ side: 'SELL', type: 'CE', strikeMode: 'ATM_PCT', pctOffset: 1.2, slPct: 40, tpPct: 80, trailPct: 0 })
         ];
       } else {
         if (stratNameIn) stratNameIn.value = '~₹90 Closest-Premium Short Strangle';
         legs = [
-          syncLegResolution({ side: 'SELL', type: 'CE', strikeMode: 'PREMIUM', strikeOffset: step * 3, targetPremium: 90, targetDelta: 0.25, lots: 1, slPct: 30, tpPct: 75, trailPct: 15, reentryMax: 1 }),
-          syncLegResolution({ side: 'SELL', type: 'PE', strikeMode: 'PREMIUM', strikeOffset: -step * 3, targetPremium: 90, targetDelta: 0.25, lots: 1, slPct: 30, tpPct: 75, trailPct: 15, reentryMax: 1 })
+          makeLeg({ side: 'SELL', type: 'CE', strikeMode: 'PREMIUM', targetPremium: 90, slPct: 30, tpPct: 75, trailPct: 15, reentryMax: 1 }),
+          makeLeg({ side: 'SELL', type: 'PE', strikeMode: 'PREMIUM', targetPremium: 90, slPct: 30, tpPct: 75, trailPct: 15, reentryMax: 1 })
         ];
       }
 
@@ -170,7 +267,53 @@
         b.classList.toggle('is-active', b.getAttribute('data-opt-preset') === preset);
       });
       renderLegs();
+      renderOptionChain();
       recalcAndDraw();
+    }
+
+    function renderOptionChain() {
+      if (!chainBody) return;
+      const meta = TS.INDICES[currentIdx];
+      const spot = Math.max(100, parseFloat(spotIn.value) || meta.defaultSpot);
+      const atm = Math.round(spot / meta.strikeStep) * meta.strikeStep;
+      const dte = Math.max(1, parseInt(dteSlider.value, 10) || 6);
+      const iv = Math.max(5, meta.defaultIv + (parseFloat(ivSlider.value) || 0)) / 100;
+      const T = dte / 365;
+
+      const rows = [];
+      for (let i = -5; i <= 5; i++) {
+        const k = atm + i * meta.strikeStep;
+        if (k <= 0) continue;
+        const ce = bsPriceAndGreeks(spot, k, T, 0.07, iv, 'CE');
+        const pe = bsPriceAndGreeks(spot, k, T, 0.07, iv, 'PE');
+        rows.push(`
+          <tr class="${k === atm ? 'oc-atm-row' : ''}">
+            <td>
+              <button type="button" class="oc-act-btn buy" data-oc-add="BUY:CE:${k}">+B</button>
+              <button type="button" class="oc-act-btn sell" data-oc-add="SELL:CE:${k}">+S</button>
+            </td>
+            <td>${ce.price.toFixed(1)}</td>
+            <td>${ce.delta.toFixed(2)}</td>
+            <td><strong>${k}</strong></td>
+            <td>${pe.delta.toFixed(2)}</td>
+            <td>${pe.price.toFixed(1)}</td>
+            <td>
+              <button type="button" class="oc-act-btn buy" data-oc-add="BUY:PE:${k}">+B</button>
+              <button type="button" class="oc-act-btn sell" data-oc-add="SELL:PE:${k}">+S</button>
+            </td>
+          </tr>
+        `);
+      }
+      chainBody.innerHTML = rows.join('');
+      chainBody.querySelectorAll('[data-oc-add]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const [side, type, strikeStr] = btn.getAttribute('data-oc-add').split(':');
+          const strikeVal = parseInt(strikeStr, 10);
+          legs.push(makeLeg({ side, type, strikeMode: 'ATM', strikeOffset: strikeVal - atm }));
+          renderLegs();
+          recalcAndDraw();
+        });
+      });
     }
 
     function renderLegs() {
@@ -206,7 +349,12 @@
         const modeSel = document.createElement('select');
         modeSel.className = 'select';
         modeSel.title = 'Strike Selection Mode';
-        modeSel.innerHTML = '<option value="ATM">ATM Offset</option><option value="PREMIUM">Closest ₹</option><option value="DELTA">Target Δ</option>';
+        modeSel.innerHTML =
+          '<option value="ATM">ATM Offset</option>' +
+          '<option value="PREMIUM">Closest ₹</option>' +
+          '<option value="DELTA">Target Δ</option>' +
+          '<option value="ATM_PCT">% of Spot</option>' +
+          '<option value="STRADDLE_WIDTH">× Straddle</option>';
         modeSel.value = leg.strikeMode || 'ATM';
         modeSel.addEventListener('change', () => {
           legs[i].strikeMode = modeSel.value;
@@ -222,12 +370,18 @@
           targetIn.step = '5';
           targetIn.value = leg.targetPremium;
           targetIn.title = 'Target Option Premium (₹)';
-          targetIn.placeholder = '₹ Prem';
         } else if (leg.strikeMode === 'DELTA') {
           targetIn.step = '0.05';
           targetIn.value = leg.targetDelta;
           targetIn.title = 'Target Option Delta (0.05 to 0.90)';
-          targetIn.placeholder = 'Δ 0.25';
+        } else if (leg.strikeMode === 'ATM_PCT') {
+          targetIn.step = '0.25';
+          targetIn.value = leg.pctOffset;
+          targetIn.title = '% Offset from Spot (e.g. 1.5 for +1.5% OTM)';
+        } else if (leg.strikeMode === 'STRADDLE_WIDTH') {
+          targetIn.step = '0.5';
+          targetIn.value = leg.straddleMult;
+          targetIn.title = 'Multiplier of ATM Straddle Price (e.g. 1.0 or -1.0)';
         } else {
           targetIn.step = String(meta.strikeStep);
           targetIn.value = leg.strike;
@@ -240,11 +394,15 @@
             legs[i].targetPremium = Math.max(5, val);
           } else if (legs[i].strikeMode === 'DELTA') {
             legs[i].targetDelta = Math.min(0.95, Math.max(0.05, val));
+          } else if (legs[i].strikeMode === 'ATM_PCT') {
+            legs[i].pctOffset = val;
+          } else if (legs[i].strikeMode === 'STRADDLE_WIDTH') {
+            legs[i].straddleMult = val;
           } else {
             legs[i].strikeOffset = Math.round((val - atm) / meta.strikeStep) * meta.strikeStep;
           }
           syncLegResolution(legs[i]);
-          infoSpan.textContent = `${legs[i].strike} ${legs[i].type} @ ₹${legs[i].entry} (Δ ${legs[i].delta})`;
+          infoSpan.textContent = `${legs[i].strike} ${legs[i].type} • Prem ₹${legs[i].entry} • Δ ${legs[i].delta} • Qty ${legs[i].lots * meta.lotSize}`;
           recalcAndDraw();
         });
 
@@ -272,7 +430,7 @@
         const rules = document.createElement('div');
         rules.className = 'leg-rules';
 
-        function makeMini(label, val, stepVal, onUpdate) {
+        function makeMini(label, val, stepVal, minVal, onUpdate) {
           const box = document.createElement('div');
           box.className = 'leg-mini-field';
           const lbl = document.createElement('span');
@@ -281,19 +439,20 @@
           inp.type = 'number';
           inp.className = 'input mono';
           inp.step = stepVal;
-          inp.min = '0';
+          if (minVal !== null) inp.min = String(minVal);
           inp.value = val;
-          inp.addEventListener('input', () => onUpdate(Math.max(0, parseFloat(inp.value) || 0)));
+          inp.addEventListener('input', () => onUpdate(parseFloat(inp.value) || 0));
           box.append(lbl, inp);
           return box;
         }
 
-        const slField = makeMini('Leg SL %', leg.slPct || 0, '5', (v) => { legs[i].slPct = v; });
-        const tpField = makeMini('Target %', leg.tpPct || 0, '5', (v) => { legs[i].tpPct = v; });
-        const trField = makeMini('Trail %', leg.trailPct || 0, '5', (v) => { legs[i].trailPct = v; });
-        const reField = makeMini('Re-Entry', leg.reentryMax || 0, '1', (v) => { legs[i].reentryMax = Math.min(4, Math.floor(v)); });
+        const slField = makeMini('Leg SL %', leg.slPct || 0, '5', 0, (v) => { legs[i].slPct = Math.max(0, v); });
+        const tpField = makeMini('Target %', leg.tpPct || 0, '5', 0, (v) => { legs[i].tpPct = Math.max(0, v); });
+        const trField = makeMini('Trail %', leg.trailPct || 0, '5', 0, (v) => { legs[i].trailPct = Math.max(0, v); });
+        const reField = makeMini('Re-Entry', leg.reentryMax || 0, '1', 0, (v) => { legs[i].reentryMax = Math.min(4, Math.max(0, Math.floor(v))); });
+        const wtField = makeMini('W&T %', leg.waitTradePct || 0, '5', -50, (v) => { legs[i].waitTradePct = Math.max(-60, Math.min(60, v)); });
 
-        rules.append(slField, tpField, trField, reField);
+        rules.append(slField, tpField, trField, reField, wtField);
 
         const infoSpan = document.createElement('div');
         infoSpan.className = 'mono';
@@ -376,6 +535,13 @@
 
       const atSpot = evalPortfolio(spot, dte, ivShift);
       kpiGreeks.textContent = `Δ ${atSpot.netDelta.toFixed(2)} | Θ ${TS.formatSignedINR(atSpot.netTheta)}/d`;
+
+      const est = estimateStrategyMargin(currentIdx, spot, legs);
+      if (kpiMargin) kpiMargin.textContent = TS.formatINR(est.totalMargin);
+      if (kpiPremium) {
+        kpiPremium.textContent = `${est.netPremiumCashflow >= 0 ? 'Credit ' : 'Debit '}${TS.formatINR(Math.abs(est.netPremiumCashflow))}`;
+        kpiPremium.className = 'kpi-val ' + (est.netPremiumCashflow >= 0 ? 'val-bull' : '');
+      }
 
       const sigmaEff = Math.max(0.05, (meta.defaultIv + ivShift) / 100);
       const tPop = Math.max(1, dte) / 365;
@@ -521,24 +687,81 @@
       }
     }
 
+    function refreshSavedDropdown() {
+      if (!savedSel) return;
+      let store = [];
+      try { store = JSON.parse(localStorage.getItem(SAVED_STRATS_KEY) || '[]'); } catch (_) {}
+      savedSel.innerHTML = '<option value="">-- Load Saved Strategy --</option>' +
+        store.map((s, idx) => `<option value="${idx}">${s.name} (${s.underlying})</option>`).join('');
+    }
+
+    function applyImportedStrategy(strat) {
+      if (!strat || !Array.isArray(strat.legs)) return;
+      if (strat.underlying && TS.INDICES[strat.underlying]) {
+        currentIdx = strat.underlying;
+        indexSel.value = currentIdx;
+        spotIn.value = strat.spot || TS.INDICES[currentIdx].defaultSpot;
+      }
+      if (stratNameIn && strat.name) stratNameIn.value = strat.name;
+      if (entryTimeIn && strat.entry_time) entryTimeIn.value = strat.entry_time;
+      if (exitTimeIn && strat.exit_time) exitTimeIn.value = strat.exit_time;
+      if (overallSlIn && strat.overall_sl !== undefined) overallSlIn.value = strat.overall_sl;
+      if (overallTpIn && strat.overall_tp !== undefined) overallTpIn.value = strat.overall_tp;
+      if (slToCostIn && strat.sl_to_cost_other_leg !== undefined) slToCostIn.checked = Boolean(strat.sl_to_cost_other_leg);
+      if (sqOffModeSel && strat.sq_off_mode) sqOffModeSel.value = strat.sq_off_mode;
+      if (lockTriggerIn && strat.lock_profit_trigger !== undefined) lockTriggerIn.value = strat.lock_profit_trigger;
+      if (lockMinIn && strat.lock_profit_min !== undefined) lockMinIn.value = strat.lock_profit_min;
+      legs = strat.legs.map((l) => makeLeg({
+        side: l.side,
+        type: l.type,
+        strikeMode: l.strike_mode || l.strikeMode || 'ATM',
+        strikeOffset: l.strike_offset || l.strikeOffset || 0,
+        pctOffset: l.pct_offset || l.pctOffset || 0,
+        straddleMult: l.straddle_mult || l.straddleMult || 0,
+        waitTradePct: l.wait_trade_pct || l.waitTradePct || 0,
+        targetPremium: l.target_premium || l.targetPremium || 100,
+        targetDelta: l.target_delta || l.targetDelta || 0.25,
+        lots: l.lots || 1,
+        slPct: l.sl_pct ?? l.slPct ?? 25,
+        tpPct: l.tp_pct ?? l.tpPct ?? 60,
+        trailPct: l.trail_pct ?? l.trailPct ?? 0,
+        reentryMax: l.reentry_max ?? l.reentryMax ?? 0
+      }));
+      renderLegs();
+      renderOptionChain();
+      recalcAndDraw();
+    }
+
     TS.getActiveOptionsStrategy = function () {
       const meta = TS.INDICES[currentIdx];
+      const spot = Math.max(100, parseFloat(spotIn.value) || meta.defaultSpot);
+      const est = estimateStrategyMargin(currentIdx, spot, legs);
+      const activeDays = dayChecks.filter((d) => !d.el || d.el.checked).map((d) => d.day);
       return {
         name: (stratNameIn && stratNameIn.value.trim()) || `${currentIdx} Options Strategy`,
         underlying: currentIdx,
-        spot: Math.max(100, parseFloat(spotIn.value) || meta.defaultSpot),
+        spot,
         dte: Math.max(1, parseInt(dteSlider.value, 10) || 5),
         ivShift: parseFloat(ivSlider.value) || 0,
+        estMargin: est.totalMargin,
+        slippagePct: parseFloat(slippageSel && slippageSel.value) || 0.5,
+        activeDays: activeDays.length ? activeDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
         entry_time: (entryTimeIn && entryTimeIn.value) || '09:20',
         exit_time: (exitTimeIn && exitTimeIn.value) || '15:15',
         sl_to_cost_other_leg: slToCostIn ? slToCostIn.checked : true,
+        sq_off_mode: (sqOffModeSel && sqOffModeSel.value) || 'ONE_LEG',
         overall_sl: Math.max(0, parseFloat(overallSlIn && overallSlIn.value) || 0),
         overall_tp: Math.max(0, parseFloat(overallTpIn && overallTpIn.value) || 0),
+        lock_profit_trigger: Math.max(0, parseFloat(lockTriggerIn && lockTriggerIn.value) || 0),
+        lock_profit_min: Math.max(0, parseFloat(lockMinIn && lockMinIn.value) || 0),
         legs: legs.map((l) => ({
           side: l.side,
           type: l.type,
           strike_mode: l.strikeMode || 'ATM',
           strike_offset: l.strikeOffset || 0,
+          pct_offset: l.pctOffset || 0,
+          straddle_mult: l.straddleMult || 0,
+          wait_trade_pct: l.waitTradePct || 0,
           target_premium: l.targetPremium || 100,
           target_delta: l.targetDelta || 0.25,
           strike: l.strike,
@@ -577,6 +800,7 @@
       el.addEventListener('input', () => {
         legs.forEach((l) => syncLegResolution(l));
         renderLegs();
+        renderOptionChain();
         recalcAndDraw();
       });
     });
@@ -586,24 +810,71 @@
     });
 
     addLegBtn.addEventListener('click', () => {
-      const meta = TS.INDICES[currentIdx];
-      legs.push(syncLegResolution({
-        side: 'BUY',
-        type: 'CE',
-        strikeMode: 'ATM',
-        strikeOffset: 0,
-        targetPremium: 100,
-        targetDelta: 0.30,
-        lots: 1,
-        slPct: 25,
-        tpPct: 60,
-        trailPct: 0,
-        reentryMax: 0,
-        iv: meta.defaultIv
-      }));
+      legs.push(makeLeg({ side: 'BUY', type: 'CE', strikeMode: 'ATM', strikeOffset: 0 }));
       renderLegs();
       recalcAndDraw();
     });
+
+    if (chainToggleBtn && chainDrawer) {
+      chainToggleBtn.addEventListener('click', () => {
+        const open = chainDrawer.style.display !== 'none';
+        chainDrawer.style.display = open ? 'none' : 'block';
+        chainToggleBtn.textContent = open ? 'Open Option Chain (+B/+S)' : 'Hide Option Chain';
+        if (!open) renderOptionChain();
+      });
+    }
+
+    if (expiryOnlyBtn) {
+      expiryOnlyBtn.addEventListener('click', () => {
+        dayChecks.forEach((d) => {
+          if (d.el) d.el.checked = (d.day === 'Thu' || d.day === 'Tue');
+        });
+      });
+    }
+
+    if (saveStratBtn) {
+      saveStratBtn.addEventListener('click', () => {
+        let store = [];
+        try { store = JSON.parse(localStorage.getItem(SAVED_STRATS_KEY) || '[]'); } catch (_) {}
+        const cur = TS.getActiveOptionsStrategy();
+        const filtered = store.filter((s) => s.name !== cur.name);
+        filtered.unshift(cur);
+        localStorage.setItem(SAVED_STRATS_KEY, JSON.stringify(filtered.slice(0, 15)));
+        refreshSavedDropdown();
+      });
+    }
+
+    if (savedSel) {
+      savedSel.addEventListener('change', () => {
+        const idx = parseInt(savedSel.value, 10);
+        if (Number.isNaN(idx)) return;
+        let store = [];
+        try { store = JSON.parse(localStorage.getItem(SAVED_STRATS_KEY) || '[]'); } catch (_) {}
+        if (store[idx]) applyImportedStrategy(store[idx]);
+      });
+    }
+
+    if (exportJsonBtn) {
+      exportJsonBtn.addEventListener('click', () => {
+        const strat = TS.getActiveOptionsStrategy();
+        const blob = new Blob([JSON.stringify(strat, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `${strat.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
+        a.click();
+      });
+    }
+
+    if (importJsonIn) {
+      importJsonIn.addEventListener('change', async () => {
+        const f = importJsonIn.files && importJsonIn.files[0];
+        if (!f) return;
+        try {
+          applyImportedStrategy(JSON.parse(await f.text()));
+        } catch (_) {}
+        importJsonIn.value = '';
+      });
+    }
 
     if (toBacktestBtn) {
       toBacktestBtn.addEventListener('click', () => {
@@ -636,6 +907,7 @@
     }
 
     window.addEventListener('resize', recalcAndDraw);
+    refreshSavedDropdown();
     loadStrategyPreset('iron-condor');
   };
 })(window.TradeSim);

@@ -543,8 +543,8 @@ input[type="range"] {
 
 .leg-rules {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
   align-items: center;
   padding-top: 5px;
   border-top: 1px dashed var(--border);
@@ -557,7 +557,7 @@ input[type="range"] {
 }
 
 .leg-mini-field span {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   color: var(--ink-muted);
   text-transform: uppercase;
@@ -575,6 +575,94 @@ input[type="range"] {
   border-radius: var(--radius-sm);
   padding: 10px 12px;
   margin-top: 12px;
+}
+
+.weekday-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.day-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.day-pill input {
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent);
+}
+
+.oc-drawer {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.oc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+}
+
+.oc-table th,
+.oc-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: center;
+}
+
+.oc-table th {
+  background: var(--surface-sunk);
+  font-size: 10px;
+  color: var(--ink-secondary);
+  text-transform: uppercase;
+}
+
+.oc-atm-row {
+  background: var(--accent-soft);
+  font-weight: 800;
+}
+
+.oc-act-btn {
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+.oc-act-btn.buy {
+  background: var(--bull-soft);
+  color: var(--bull);
+  border-color: rgba(15, 118, 110, 0.25);
+}
+
+.oc-act-btn.sell {
+  background: var(--bear-soft);
+  color: var(--bear);
+  border-color: rgba(185, 28, 28, 0.25);
+}
+
+.compare-panel {
+  margin-top: 14px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(30, 58, 138, 0.22);
+  border-radius: var(--radius-sm);
+  padding: 12px;
 }
 
 /* Dropzone / Upload */

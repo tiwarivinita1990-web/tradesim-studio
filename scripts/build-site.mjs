@@ -75,6 +75,7 @@ function renderLayout({ basePath, title, description, canonicalPath, activeNav, 
 
   <script src="${basePath}assets/vendor/lightweight-charts.standalone.production.js"></script>
   <script src="${basePath}assets/js/core.js"></script>
+  <script src="${basePath}assets/js/market-archive.js"></script>
   <script src="${basePath}assets/js/options-sim.js"></script>
   <script src="${basePath}assets/js/backtester.js"></script>
   <script src="${basePath}assets/js/paper-trader.js"></script>
@@ -131,6 +132,18 @@ function buildTerminalPage() {
 
         <div class="split-grid">
           <div class="well">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border);">
+              <select id="opt-saved-sel" class="select" style="flex:1;min-width:160px;font-size:12px;padding:6px 8px;">
+                <option value="">-- Load Saved Strategy --</option>
+              </select>
+              <button id="opt-save-strat-btn" type="button" class="btn btn-secondary btn-sm">Save</button>
+              <button id="opt-export-json-btn" type="button" class="btn btn-secondary btn-sm">Export JSON</button>
+              <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0;">
+                Import JSON
+                <input id="opt-import-json-in" type="file" accept=".json,application/json" style="display:none;">
+              </label>
+            </div>
+
             <div class="controls-grid">
               <div class="field full">
                 <label for="opt-strat-name">Strategy Name</label>
@@ -161,14 +174,27 @@ function buildTerminalPage() {
               </div>
             </div>
 
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
-              <span style="font-size:12px;font-weight:700;color:var(--ink-secondary);">Strategy Legs (ATM Offset / Closest ₹ / Target Δ + Leg SL/TP/Trail)</span>
-              <button id="opt-add-leg" type="button" class="btn btn-secondary btn-sm">+ Add Leg</button>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:6px;flex-wrap:wrap;">
+              <span style="font-size:12px;font-weight:700;color:var(--ink-secondary);">Strategy Legs (ATM / % Spot / × Straddle / ₹ / Δ + W&amp;T%)</span>
+              <div style="display:flex;gap:6px;">
+                <button id="opt-chain-toggle" type="button" class="btn btn-secondary btn-sm">Open Option Chain (+B/+S)</button>
+                <button id="opt-add-leg" type="button" class="btn btn-secondary btn-sm">+ Add Leg</button>
+              </div>
             </div>
+
+            <div id="opt-chain-drawer" class="oc-drawer" style="display:none;">
+              <table class="oc-table">
+                <thead>
+                  <tr><th>Call (+B/+S)</th><th>CE ₹</th><th>CE Δ</th><th>Strike</th><th>PE Δ</th><th>PE ₹</th><th>Put (+B/+S)</th></tr>
+                </thead>
+                <tbody id="opt-chain-body"></tbody>
+              </table>
+            </div>
+
             <div id="opt-legs-wrap" class="leg-list"></div>
 
             <div class="algo-rule-box">
-              <div style="font-size:11.5px;font-weight:800;color:var(--ink);margin-bottom:8px;">Strategy-Level Execution &amp; Portfolio Risk Rules</div>
+              <div style="font-size:11.5px;font-weight:800;color:var(--ink);margin-bottom:8px;">Strategy Execution, Square-Off &amp; Protect-The-Profit Rules</div>
               <div class="controls-grid four">
                 <div class="field">
                   <label for="opt-entry-time">Entry Time</label>
@@ -185,6 +211,41 @@ function buildTerminalPage() {
                 <div class="field">
                   <label for="opt-overall-tp">Overall Target (₹)</label>
                   <input id="opt-overall-tp" class="input mono" type="number" value="8000">
+                </div>
+                <div class="field">
+                  <label for="opt-sqoff-mode">SL Square-Off Mode</label>
+                  <select id="opt-sqoff-mode" class="select">
+                    <option value="ONE_LEG">Close Only Hit Leg</option>
+                    <option value="ALL_LEGS">Square-Off All Legs on SL</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="opt-lock-trigger">Lock When Profit ≥ (₹)</label>
+                  <input id="opt-lock-trigger" class="input mono" type="number" value="4000">
+                </div>
+                <div class="field">
+                  <label for="opt-lock-min">Min Profit Lock (₹)</label>
+                  <input id="opt-lock-min" class="input mono" type="number" value="1500">
+                </div>
+                <div class="field">
+                  <label for="opt-slippage">Backtest Slippage</label>
+                  <select id="opt-slippage" class="select">
+                    <option value="0">0%</option>
+                    <option value="0.25">0.25%</option>
+                    <option value="0.5" selected>0.5%</option>
+                    <option value="1">1.0%</option>
+                  </select>
+                </div>
+                <div class="field full">
+                  <label>Active Trading Weekdays</label>
+                  <div class="weekday-strip">
+                    <label class="day-pill"><input id="opt-day-mon" type="checkbox" checked> Mon</label>
+                    <label class="day-pill"><input id="opt-day-tue" type="checkbox" checked> Tue</label>
+                    <label class="day-pill"><input id="opt-day-wed" type="checkbox" checked> Wed</label>
+                    <label class="day-pill"><input id="opt-day-thu" type="checkbox" checked> Thu</label>
+                    <label class="day-pill"><input id="opt-day-fri" type="checkbox" checked> Fri</label>
+                    <button id="opt-expiry-only-btn" type="button" class="btn btn-secondary btn-sm" style="margin-left:auto;">Expiry Only</button>
+                  </div>
                 </div>
                 <div class="field full">
                   <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -209,6 +270,10 @@ function buildTerminalPage() {
               <div class="kpi-box"><span class="kpi-label">Breakeven(s)</span><span id="opt-breakeven" class="kpi-val" style="font-size:13px;">—</span></div>
               <div class="kpi-box"><span class="kpi-label">Greeks (Spot)</span><span id="opt-net-greeks" class="kpi-val" style="font-size:12.5px;">—</span></div>
             </div>
+            <div class="kpi-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px;">
+              <div class="kpi-box"><span class="kpi-label">Est. SPAN Margin (Hedged)</span><span id="opt-est-margin" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Net Premium Cashflow</span><span id="opt-net-premium" class="kpi-val">—</span></div>
+            </div>
             <div class="chart-wrap">
               <canvas id="opt-payoff-canvas" class="payoff-canvas"></canvas>
             </div>
@@ -225,6 +290,7 @@ function buildTerminalPage() {
           </div>
           <div class="btn-row" style="margin:0;">
             <button id="bt-run-btn" type="button" class="btn btn-primary">Run Backtest</button>
+            <button id="bt-save-compare-btn" type="button" class="btn btn-secondary">Pin as Variant A</button>
             <button id="bt-save-run-btn" type="button" class="btn btn-secondary">Save to SQLite</button>
             <button id="bt-export-btn" type="button" class="btn btn-secondary">Export Trade CSV</button>
           </div>
@@ -242,28 +308,88 @@ function buildTerminalPage() {
                 </select>
               </div>
 
+              <div class="field full">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
+                  <label for="bt-db-source" style="margin:0;">Market &amp; India VIX Database</label>
+                  <span id="bt-db-badge" class="status-chip mono" style="font-size:10.5px;padding:2px 7px;">Heston VIX-Spot Synth Ready</span>
+                </div>
+                <select id="bt-db-source" class="select">
+                  <option value="SYNTH:ALL_WEATHER">VIX–Spot DB • All-Weather Mixed (VIX ~14.8, ρ -0.68)</option>
+                  <option value="SYNTH:CALM_LOW_VIX">VIX–Spot DB • Low-VIX Theta Range (VIX ~11.4)</option>
+                  <option value="SYNTH:CRASH_SPIKE">VIX–Spot DB • Crash &amp; VIX Spike (VIX 15→29)</option>
+                  <option value="SYNTH:TRENDING_BULL">VIX–Spot DB • Steady Bull Trend (VIX ~13.6)</option>
+                </select>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
+                  <div>
+                    <label for="bt-vix-base" style="font-size:10.5px;color:var(--ink-secondary);display:block;margin-bottom:2px;">Target Base VIX</label>
+                    <input id="bt-vix-base" class="input mono" type="number" step="0.5" min="8" max="40" value="14.8">
+                  </div>
+                  <div>
+                    <label for="bt-vix-rho" style="font-size:10.5px;color:var(--ink-secondary);display:block;margin-bottom:2px;">Spot–VIX Corr (ρ)</label>
+                    <input id="bt-vix-rho" class="input mono" type="number" step="0.05" min="-0.92" max="-0.15" value="-0.68">
+                  </div>
+                </div>
+                <div class="btn-row" style="margin-top:6px;">
+                  <button id="bt-db-gen-toggle" type="button" class="btn btn-secondary btn-sm">+ DB Studio / Import CSV</button>
+                  <button id="bt-db-export-csv-btn" type="button" class="btn btn-secondary btn-sm">Download Spot+VIX CSV</button>
+                </div>
+
+                <div id="bt-db-gen-box" class="algo-rule-box" style="display:none;margin-top:8px;">
+                  <div style="font-size:11.5px;font-weight:800;margin-bottom:6px;">Generate Custom SQLite Regime or Import Historical CSV</div>
+                  <div class="controls-grid">
+                    <div class="field full">
+                      <label for="bt-db-gen-name">Custom Dataset Label</label>
+                      <input id="bt-db-gen-name" class="input" type="text" value="Budget Shock VIX Test (90d)">
+                    </div>
+                    <div class="field">
+                      <label for="bt-db-gen-regime">Regime Model</label>
+                      <select id="bt-db-gen-regime" class="select">
+                        <option value="ALL_WEATHER">All-Weather Mixed</option>
+                        <option value="CALM_LOW_VIX">Low-VIX Calm (&lt;13)</option>
+                        <option value="CRASH_SPIKE" selected>Crash &amp; VIX Spike (&gt;26)</option>
+                        <option value="TRENDING_BULL">Bull Trend</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="bt-db-gen-sessions">Sessions (Days)</label>
+                      <input id="bt-db-gen-sessions" class="input mono" type="number" min="15" max="250" value="90">
+                    </div>
+                  </div>
+                  <div class="btn-row" style="margin-top:6px;">
+                    <button id="bt-db-gen-save-btn" type="button" class="btn btn-primary btn-sm">Generate &amp; Store in DB</button>
+                    <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0;">
+                      Import Spot+VIX CSV
+                      <input id="bt-db-csv-file" type="file" accept=".csv,text/csv" style="display:none;">
+                    </label>
+                  </div>
+                </div>
+              </div>
+
               <div id="bt-opt-controls" style="display:none;">
                 <div class="field full">
                   <label>Active Options Strategy (Synced from Tab 1)</label>
                   <div id="bt-opt-summary" class="insight-card" style="font-size:12.5px;margin:0;">Weekly Iron Condor Hedge</div>
                 </div>
                 <div class="field full">
-                  <label for="bt-opt-sessions">Simulated Expiry Sessions (5-Min Intraday Path)</label>
+                  <label for="bt-opt-sessions">Simulated / DB Sessions (40 Intraday Bars/Day + Put Skew)</label>
                   <select id="bt-opt-sessions" class="select">
                     <option value="15">15 Sessions (3 Weeks)</option>
                     <option value="30" selected>30 Sessions (6 Weeks)</option>
                     <option value="60">60 Sessions (Quarterly)</option>
+                    <option value="120">120 Sessions (Half-Year)</option>
+                    <option value="250">250 Sessions (Full 1-Yr DB)</option>
                   </select>
                 </div>
               </div>
 
               <div id="bt-ind-controls" style="display:contents;">
                 <div class="field full">
-                  <label for="bt-dataset">Built-in Historical Dataset</label>
+                  <label for="bt-dataset">Quick Preset / Historical Feed</label>
                   <select id="bt-dataset" class="select">
-                    <option value="NIFTY_5M">NIFTY 50 — 5-Min Intraday (15 Sessions)</option>
-                    <option value="BANKNIFTY_5M">BANK NIFTY — 5-Min Intraday (15 Sessions)</option>
-                    <option value="NIFTY_DAILY">NIFTY 50 — Daily Swing (220 Trading Days)</option>
+                    <option value="ACTIVE_DB">Use Active Market &amp; VIX DB Selection Above</option>
+                    <option value="NIFTY_5M">NIFTY 50 — VIX-Coupled 15 Sessions</option>
+                    <option value="BANKNIFTY_5M">BANK NIFTY — VIX-Coupled 15 Sessions</option>
+                    <option value="NIFTY_DAILY">NIFTY 50 — 60-Session Bull + VIX</option>
                   </select>
                 </div>
                 <div class="field full">
@@ -324,6 +450,18 @@ function buildTerminalPage() {
                 </table>
               </div>
             </div>
+
+            <div style="margin-top:14px;">
+              <h3 style="margin:0 0 6px;font-size:13.5px;font-weight:800;">Monthly Breakup &amp; ROI%</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Month</th><th class="num">Sess</th><th class="num">Win%</th><th class="num">Net P&amp;L</th><th class="num">ROI%</th></tr>
+                  </thead>
+                  <tbody id="bt-monthly-body"></tbody>
+                </table>
+              </div>
+            </div>
           </div>
 
           <div>
@@ -334,11 +472,39 @@ function buildTerminalPage() {
               <div class="kpi-box"><span class="kpi-label">Max Drawdown</span><span id="bt-kpi-dd" class="kpi-val" style="font-size:13px;">—</span></div>
               <div class="kpi-box"><span class="kpi-label">Expectancy</span><span id="bt-kpi-exp" class="kpi-val">—</span></div>
             </div>
+            <div class="kpi-grid five" style="margin-top:8px;">
+              <div class="kpi-box"><span class="kpi-label">ROI on Margin</span><span id="bt-kpi-roi" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Return / MDD</span><span id="bt-kpi-calmar" class="kpi-val">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Max Streak</span><span id="bt-kpi-streak" class="kpi-val" style="font-size:13px;">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Best / Worst Day</span><span id="bt-kpi-bestworst" class="kpi-val" style="font-size:12px;">—</span></div>
+              <div class="kpi-box"><span class="kpi-label">Avg Win / Loss</span><span id="bt-kpi-avg" class="kpi-val" style="font-size:12px;">—</span></div>
+            </div>
+            <div id="bt-vix-summary" class="insight-card mono" style="margin-top:10px;margin-bottom:0;font-size:11.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+              <span>Active DB: Heston VIX–Spot Series</span>
+              <span>India VIX: —</span>
+            </div>
             <div class="chart-wrap">
               <div id="bt-candle-chart" class="chart-box"></div>
             </div>
             <div class="chart-wrap" style="margin-top:10px;">
               <div id="bt-equity-chart" class="chart-box compact"></div>
+            </div>
+            <div class="chart-wrap" style="margin-top:10px;">
+              <div id="bt-dd-chart" class="chart-box compact"></div>
+            </div>
+            <div class="chart-wrap" style="margin-top:10px;">
+              <div id="bt-vix-chart" class="chart-box compact" style="height:125px;"></div>
+            </div>
+            <div id="bt-compare-panel" class="compare-panel" style="display:none;">
+              <div style="font-size:12.5px;font-weight:800;color:var(--accent);margin-bottom:6px;">Side-by-Side Strategy Variant Compare (Variant A vs Current Run B)</div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Metric</th><th class="num">Variant A</th><th class="num">Current (B)</th><th class="num">Diff (B−A)</th></tr>
+                  </thead>
+                  <tbody id="bt-compare-body"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -707,6 +873,29 @@ function buildTerminalPage() {
               <button id="br-save-risk-btn" type="button" class="btn btn-secondary btn-sm">Save Kill-Switch Limits</button>
               <button id="br-unlock-btn" type="button" class="btn btn-secondary btn-sm">Unlock Kill-Switch</button>
             </div>
+
+            <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;">
+
+            <div class="algo-rule-box" style="margin-top:0;">
+              <div style="font-size:13.5px;font-weight:800;color:var(--ink);margin-bottom:6px;">3. TradingView / Chartink Webhook Signal Receiver</div>
+              <div class="controls-grid">
+                <div class="field full">
+                  <label for="br-tv-url">Webhook POST Endpoint</label>
+                  <input id="br-tv-url" class="input mono" type="text" readonly value="/api/webhook/tradingview">
+                </div>
+                <div class="field full">
+                  <label for="br-tv-secret">Webhook Secret Token</label>
+                  <input id="br-tv-secret" class="input mono" type="text" value="TRADESIM-LOCAL-WEBHOOK">
+                </div>
+                <div class="field full">
+                  <label for="br-tv-payload">Alert JSON Payload (BUY / SELL / EXIT)</label>
+                  <textarea id="br-tv-payload" class="input mono" rows="3" style="resize:vertical;">{"symbol":"NIFTY 25500 CE","action":"BUY","qty":65,"sl_points":15,"tp_points":30,"tag":"TV-Breakout"}</textarea>
+                </div>
+              </div>
+              <div class="btn-row" style="margin-top:8px;">
+                <button id="br-tv-test-btn" type="button" class="btn btn-primary btn-sm">Fire Test Webhook Alert</button>
+              </div>
+            </div>
           </div>
 
           <div>
@@ -795,8 +984,16 @@ function buildSite() {
   ensureDir(DIST);
 
   copyFile(path.join(ROOT, 'src/styles/main.css'), path.join(DIST, 'assets/main.css'));
-  for (const jsFile of ['core.js', 'options-sim.js', 'backtester.js', 'paper-trader.js', 'journal.js', 'risk-calc.js', 'broker-terminal.js']) {
+  for (const jsFile of ['core.js', 'market-archive.js', 'options-sim.js', 'backtester.js', 'paper-trader.js', 'journal.js', 'risk-calc.js', 'broker-terminal.js']) {
     copyFile(path.join(ROOT, 'src/js', jsFile), path.join(DIST, 'assets/js', jsFile));
+  }
+  const dbSrcDir = path.join(ROOT, 'src/data/db');
+  if (fs.existsSync(dbSrcDir)) {
+    for (const f of fs.readdirSync(dbSrcDir)) {
+      if (f.endsWith('.json')) {
+        copyFile(path.join(dbSrcDir, f), path.join(DIST, 'data/db', f));
+      }
+    }
   }
   copyFile(
     path.join(ROOT, 'node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js'),

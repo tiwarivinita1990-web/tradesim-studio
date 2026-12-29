@@ -11,17 +11,23 @@ from pydantic import BaseModel
 
 from brokers import exchange_zerodha_request_token, place_live_broker_order, verify_broker_connection
 from db import (
+    delete_market_dataset_db,
     delete_strategy_db,
     fetch_recent_orders,
+    fetch_spot_vix_bars_db,
+    get_database_stats_db,
     init_db,
     list_backtest_runs_db,
+    list_market_datasets_db,
     list_strategies_db,
     load_risk_state,
     log_backtest_run,
     log_order,
     save_risk_state,
+    upsert_market_dataset_and_bars,
     upsert_strategy,
 )
+from market_db import ensure_seeded_market_database, generate_vix_spot_dataset, parse_csv_into_dataset
 from vault import clear_credentials, get_masked_credentials, load_credentials, save_credentials
 
 app = FastAPI(title="TradeSim Trade Socket Bridge", version="1.2.0")
@@ -86,8 +92,11 @@ class BasketOrderRequest(BaseModel):
 class AlgoLegConfig(BaseModel):
     side: str = "SELL"
     type: str = "CE"
-    strike_mode: str = "ATM"  # ATM | PREMIUM | DELTA
+    strike_mode: str = "ATM"  # ATM | PREMIUM | DELTA | ATM_PCT | STRADDLE_WIDTH
     strike_offset: int = 0
+    pct_offset: float = 0.0
+    straddle_mult: float = 0.0
+    wait_trade_pct: float = 0.0
     target_premium: float = 110.0
     target_delta: float = 0.30
     lots: int = 1
@@ -105,8 +114,11 @@ class AlgoDeployRequest(BaseModel):
     entry_time: str = "09:20"
     exit_time: str = "15:15"
     sl_to_cost_other_leg: bool = True
+    sq_off_mode: str = "ONE_LEG"  # ONE_LEG | ALL_LEGS
     overall_sl: float = 4000.0
     overall_tp: float = 8000.0
+    lock_profit_trigger: float = 0.0
+    lock_profit_min: float = 0.0
     mode: str = "PAPER"  # PAPER | LIVE
     auto_execute_now: bool = True
     legs: List[AlgoLegConfig]
@@ -120,6 +132,37 @@ class BacktestSaveRequest(BaseModel):
     win_rate: float
     max_dd: float
     summary_json: str = "{}"
+
+
+class TradingViewWebhookRequest(BaseModel):
+    secret: str = "TRADESIM-LOCAL-WEBHOOK"
+    symbol: str
+    action: str  # BUY | SELL | EXIT
+    qty: int = 65
+    sl_points: float = 0.0
+    tp_points: float = 0.0
+    tag: str = "TradingView"
+
+
+class MarketDbGenerateRequest(BaseModel):
+    dataset_key: str
+    name: str
+    symbol: str = "NIFTY"
+    sessions: int = 90
+    start_spot: float = 25000.0
+    vix_mean: float = 15.0
+    vix_vol: float = 2.6
+    rho: float = -0.68
+    regime: str = "ALL_WEATHER"
+    seed: int = 202699
+
+
+class MarketDbCsvImportRequest(BaseModel):
+    dataset_key: str
+    name: str
+    symbol: str = "NIFTY"
+    csv_text: str
+    default_vix: float = 14.5
 
 
 INDEX_SPECS = {
@@ -196,7 +239,7 @@ class TradeEngineState:
         mode = leg.strike_mode.upper()
         if mode == "PREMIUM":
             best_diff = 1e9
-            for k_idx in range(-18, 19):
+            for k_idx in range(-20, 21):
                 k = atm + k_idx * step
                 est = _bs_price_delta(spot, k, dte, iv, leg.type)["price"]
                 diff = abs(est - max(5.0, float(leg.target_premium)))
@@ -205,13 +248,22 @@ class TradeEngineState:
                     chosen_strike = k
         elif mode == "DELTA":
             best_diff = 1e9
-            for k_idx in range(-18, 19):
+            for k_idx in range(-20, 21):
                 k = atm + k_idx * step
                 est_d = _bs_price_delta(spot, k, dte, iv, leg.type)["delta"]
                 diff = abs(est_d - min(0.95, max(0.05, float(leg.target_delta))))
                 if diff < best_diff:
                     best_diff = diff
                     chosen_strike = k
+        elif mode == "ATM_PCT":
+            raw_target = spot * (1.0 + float(leg.pct_offset or 0.0) / 100.0)
+            chosen_strike = round(raw_target / step) * step
+        elif mode == "STRADDLE_WIDTH":
+            ce_atm = _bs_price_delta(spot, atm, dte, iv, "CE")["price"]
+            pe_atm = _bs_price_delta(spot, atm, dte, iv, "PE")["price"]
+            sw = ce_atm + pe_atm
+            raw_target = atm + float(leg.straddle_mult or 0.0) * sw
+            chosen_strike = round(raw_target / step) * step
         else:
             chosen_strike = atm + int(leg.strike_offset)
 
@@ -252,8 +304,12 @@ class TradeEngineState:
             "entry_time": req.entry_time,
             "exit_time": req.exit_time,
             "sl_to_cost_other_leg": bool(req.sl_to_cost_other_leg),
+            "sq_off_mode": req.sq_off_mode.upper(),
             "overall_sl": float(req.overall_sl),
             "overall_tp": float(req.overall_tp),
+            "lock_profit_trigger": float(req.lock_profit_trigger),
+            "lock_profit_min": float(req.lock_profit_min),
+            "profit_locked": False,
             "trigger_count": 0,
             "realized_pnl": 0.0,
             "live_mtm": 0.0,
@@ -536,11 +592,16 @@ class TradeEngineState:
                 req = OrderRequest(symbol=sym, side=exit_side, qty=orig_qty)
                 self.execute_sim_fill(req, ltp, self.next_order_id("AUTO"), f"AUTO ({hit_reason})")
 
-                # Opposite leg SL-to-Cost when one leg stops out
-                if hit_reason == "Auto SL" and sid and sid in self.algo_strategies and self.algo_strategies[sid].get("sl_to_cost_other_leg"):
-                    for other_sym, other_pos in self.positions.items():
-                        if other_pos.get("strategy_id") == sid:
-                            other_pos["sl_price"] = other_pos["avg_price"]
+                # Square-Off ALL strategy legs immediately if configured
+                if hit_reason == "Auto SL" and sid and sid in self.algo_strategies:
+                    s_cfg = self.algo_strategies[sid]
+                    if s_cfg.get("sq_off_mode") == "ALL_LEGS":
+                        await self.square_off_strategy(sid, "ONE-LEG-SL-SQOFF-ALL")
+                        continue
+                    elif s_cfg.get("sl_to_cost_other_leg"):
+                        for other_sym, other_pos in self.positions.items():
+                            if other_pos.get("strategy_id") == sid:
+                                other_pos["sl_price"] = other_pos["avg_price"]
 
                 # Re-entry on SL up to reentry_rem
                 if hit_reason == "Auto SL" and reentry_rem > 0 and sid and self.algo_strategies.get(sid, {}).get("status") == "RUNNING":
@@ -554,7 +615,7 @@ class TradeEngineState:
                         extra={"strategy_id": sid, "trail_pct": trail_pct, "reentry_rem": reentry_rem - 1, "sl_pct": sl_pct},
                     )
 
-        # Check Strategy-Level Overall SL / Target
+        # Check Strategy-Level Overall SL / Target & Protect The Profit Lock
         for sid, strat in list(self.algo_strategies.items()):
             if strat.get("status") != "RUNNING":
                 continue
@@ -567,12 +628,19 @@ class TradeEngineState:
                     live_strat_mtm += ((ltp - pos["avg_price"]) if pos["side"] == "BUY" else (pos["avg_price"] - ltp)) * pos["qty"]
             if has_open:
                 strat_total = float(strat.get("realized_pnl", 0.0)) + live_strat_mtm
+                lock_trig = float(strat.get("lock_profit_trigger") or 0)
+                lock_min = float(strat.get("lock_profit_min") or 0)
+                if lock_trig > 0 and not strat.get("profit_locked") and strat_total >= lock_trig:
+                    strat["profit_locked"] = True
+
                 ov_sl = float(strat.get("overall_sl") or 0)
                 ov_tp = float(strat.get("overall_tp") or 0)
                 if ov_sl > 0 and strat_total <= -ov_sl:
                     await self.square_off_strategy(sid, "OVERALL-SL")
                 elif ov_tp > 0 and strat_total >= ov_tp:
                     await self.square_off_strategy(sid, "OVERALL-TP")
+                elif strat.get("profit_locked") and strat_total <= lock_min:
+                    await self.square_off_strategy(sid, "PROFIT-LOCK-PROTECTED")
 
         # Enforce Account Daily MTM Kill-Switch & Profit Lock
         if not self.kill_switch_triggered and len(self.positions) > 0:
@@ -590,6 +658,7 @@ class TradeEngineState:
 
 
 init_db()
+ensure_seeded_market_database()
 engine = TradeEngineState()
 _saved_risk = load_risk_state()
 if _saved_risk:
@@ -828,6 +897,97 @@ def save_backtest(req: BacktestSaveRequest) -> Dict[str, Any]:
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     })
     return {"ok": True, "id": run_id, "runs": list_backtest_runs_db(20)}
+
+
+@app.post("/api/webhook/tradingview")
+async def tradingview_webhook(req: TradingViewWebhookRequest) -> Dict[str, Any]:
+    if req.secret.strip() != "TRADESIM-LOCAL-WEBHOOK":
+        raise HTTPException(status_code=403, detail="Invalid webhook secret token.")
+    if engine.kill_switch_triggered:
+        raise HTTPException(status_code=423, detail=f"Kill-Switch active: {engine.kill_reason}")
+
+    sym = req.symbol.strip().upper()
+    action = req.action.strip().upper()
+    if sym not in engine.ticks:
+        engine.ticks[sym] = {"symbol": sym, "ltp": 150.0, "open": 150.0, "bid": 149.8, "ask": 150.2, "vol": 25000, "change_pct": 0.0}
+
+    if action == "EXIT":
+        pos = engine.positions.get(sym)
+        if not pos:
+            return {"ok": True, "message": f"No open position for {sym} to exit.", "portfolio": engine.snapshot()}
+        exit_side = "SELL" if pos["side"] == "BUY" else "BUY"
+        o_req = OrderRequest(symbol=sym, side=exit_side, qty=pos["qty"])
+    elif action in ("BUY", "SELL"):
+        o_req = OrderRequest(symbol=sym, side=action, qty=max(1, int(req.qty)), sl_points=req.sl_points, tp_points=req.tp_points)
+    else:
+        raise HTTPException(status_code=400, detail="Action must be BUY, SELL, or EXIT.")
+
+    creds = load_credentials()
+    broker = creds.get("broker", "SANDBOX").upper()
+    ltp = engine.ticks[sym]["ltp"]
+    order_id = engine.next_order_id("TV")
+    mode_label = f"TV-WEBHOOK ({req.tag[:12]})"
+    if engine.live_armed and broker != "SANDBOX":
+        live_res = await place_live_broker_order(creds, o_req.model_dump())
+        if live_res.get("ok"):
+            order_id = live_res["broker_order_id"]
+            mode_label = f"{broker} TV-LIVE"
+    rec = engine.execute_sim_fill(o_req, ltp, order_id, mode_label)
+    return {"ok": True, "order": rec, "portfolio": engine.snapshot()}
+
+
+@app.get("/api/database/datasets")
+def db_list_datasets() -> Dict[str, Any]:
+    return {"stats": get_database_stats_db(), "datasets": list_market_datasets_db()}
+
+
+@app.get("/api/database/bars/{dataset_key}")
+def db_get_bars(dataset_key: str, limit: int = 12000) -> Dict[str, Any]:
+    datasets = {d["dataset_key"]: d for d in list_market_datasets_db()}
+    if dataset_key not in datasets:
+        raise HTTPException(status_code=404, detail=f"Dataset {dataset_key} not found")
+    bars = fetch_spot_vix_bars_db(dataset_key, limit=max(50, min(20000, int(limit))))
+    return {"dataset": datasets[dataset_key], "bars": bars}
+
+
+@app.post("/api/database/generate")
+def db_generate_dataset(req: MarketDbGenerateRequest) -> Dict[str, Any]:
+    key = "".join(ch if (ch.isalnum() or ch == "_") else "_" for ch in req.dataset_key.upper()).strip("_")[:48]
+    if not key:
+        key = f"CUSTOM_{int(time.time())}"
+    meta, bars = generate_vix_spot_dataset(
+        dataset_key=key,
+        name=req.name.strip() or key,
+        symbol=req.symbol.upper(),
+        sessions=req.sessions,
+        start_spot=req.start_spot,
+        vix_mean=req.vix_mean,
+        vix_vol=req.vix_vol,
+        rho=req.rho,
+        regime=req.regime,
+        seed=req.seed,
+    )
+    upsert_market_dataset_and_bars(meta, bars)
+    return {"ok": True, "dataset": meta, "stats": get_database_stats_db()}
+
+
+@app.post("/api/database/import-csv")
+def db_import_csv(req: MarketDbCsvImportRequest) -> Dict[str, Any]:
+    key = "".join(ch if (ch.isalnum() or ch == "_") else "_" for ch in req.dataset_key.upper()).strip("_")[:48]
+    if not key:
+        key = f"CSV_{int(time.time())}"
+    try:
+        meta, bars = parse_csv_into_dataset(key, req.name.strip() or key, req.symbol.upper(), req.csv_text, req.default_vix)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    upsert_market_dataset_and_bars(meta, bars)
+    return {"ok": True, "dataset": meta, "stats": get_database_stats_db()}
+
+
+@app.delete("/api/database/datasets/{dataset_key}")
+def db_delete_dataset(dataset_key: str) -> Dict[str, Any]:
+    delete_market_dataset_db(dataset_key)
+    return {"ok": True, "stats": get_database_stats_db(), "datasets": list_market_datasets_db()}
 
 
 @app.websocket("/ws/ticks")
