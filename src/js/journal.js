@@ -1,4 +1,10 @@
 (function (TS) {
+  const JRN_SCRIPT_DIR =
+    typeof document !== 'undefined' && document.currentScript && document.currentScript.src
+      ? new URL('.', document.currentScript.src).href
+      : new URL('./assets/js/', window.location.href).href;
+  const JRN_VENDOR_DIR = new URL('../vendor/', JRN_SCRIPT_DIR).href;
+
   function generateSampleTradebookCsv() {
     const rows = ['trade_date,order_execution_time,symbol,trade_type,quantity,price'];
     const baseDates = [
@@ -298,14 +304,13 @@
         let trades = [];
         if (/\.pdf$/i.test(f.name) || f.type === 'application/pdf') {
           if (fileStatusEl) fileStatusEl.textContent = `Reading Contract Note PDF "${f.name}" locally...`;
-          const base = String(window.__TS_BASE__ || './');
-          const pdfjs = await import(`${base}assets/vendor/pdf.min.mjs`);
-          if (pdfjs.GlobalWorkerOptions) pdfjs.GlobalWorkerOptions.workerSrc = `${base}assets/vendor/pdf.worker.min.mjs`;
+          const pdfjs = await import(`${JRN_VENDOR_DIR}pdf.min.mjs`);
+          if (pdfjs.GlobalWorkerOptions) pdfjs.GlobalWorkerOptions.workerSrc = `${JRN_VENDOR_DIR}pdf.worker.min.mjs`;
           const buf = await f.arrayBuffer();
           const pdf = await pdfjs.getDocument({
             data: new Uint8Array(buf),
             password: (pdfPwdIn?.value || '').trim() || undefined,
-            standardFontDataUrl: `${base}assets/vendor/standard_fonts/`,
+            standardFontDataUrl: `${JRN_VENDOR_DIR}standard_fonts/`,
           }).promise;
           const pageTexts = [];
           for (let p = 1; p <= pdf.numPages; p++) {
