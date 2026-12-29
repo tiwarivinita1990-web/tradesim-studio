@@ -73,6 +73,7 @@ function renderLayout({ basePath, title, description, canonicalPath, activeNav, 
     </div>
   </footer>
 
+  <script>window.__TS_BASE__ = ${JSON.stringify(basePath)};</script>
   <script src="${basePath}assets/vendor/lightweight-charts.standalone.production.js"></script>
   <script src="${basePath}assets/js/core.js"></script>
   <script src="${basePath}assets/js/market-archive.js"></script>
@@ -602,18 +603,26 @@ function buildTerminalPage() {
       <section class="module-panel" data-module-panel="journal" id="panel-journal">
         <div class="panel-head">
           <div>
-            <h2 class="panel-title">Automated CSV Tradebook Journal &amp; Mistake Detector</h2>
-            <p class="panel-desc">Upload Zerodha/Dhan/Generic tradebook CSV to uncover time-of-day leaks, expiry-day overtrading, and your true expectancy.</p>
+            <h2 class="panel-title">Automated CSV / JSON / PDF Tradebook Journal &amp; Mistake Detector</h2>
+            <p class="panel-desc">Upload Zerodha/Dhan CSV, Tradebook JSON, or Broker Contract Note PDF from your computer to uncover leaks and export backups locally.</p>
           </div>
-          <button id="jrn-sample-btn" type="button" class="btn btn-secondary">Reload 50-Trade Sample</button>
+          <div class="btn-row" style="margin:0;">
+            <button id="jrn-sample-btn" type="button" class="btn btn-secondary btn-sm">Reload Sample</button>
+            <button id="jrn-download-sample-btn" type="button" class="btn btn-secondary btn-sm">Download Sample CSV</button>
+            <button id="jrn-export-json-btn" type="button" class="btn btn-secondary btn-sm">Export Journal JSON</button>
+          </div>
         </div>
 
         <div class="split-grid">
           <div class="well">
             <div class="dropzone">
-              <input id="jrn-csv-input" type="file" accept=".csv,text/csv" aria-label="Upload broker tradebook CSV">
-              <strong style="display:block;margin-bottom:4px;">Drop Broker Tradebook CSV Here</strong>
-              <span style="font-size:12.5px;color:var(--ink-muted);">Supports Zerodha Kite tradebook (<code>trade_date, order_execution_time, symbol, trade_type, quantity, price</code>) or simple <code>date, pnl</code> CSV — 100% browser-only.</span>
+              <input id="jrn-csv-input" type="file" accept=".csv,.json,.pdf,.txt,text/csv,application/pdf" aria-label="Upload broker tradebook CSV, JSON, or Contract Note PDF">
+              <strong style="display:block;margin-bottom:4px;">Drop Broker CSV, JSON, or Contract Note PDF Here</strong>
+              <span style="font-size:12.5px;color:var(--ink-muted);">Supports Zerodha/Dhan tradebook CSV, Trade JSON, or Broker PDF Contract Notes — 100% browser-only.</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap;">
+              <input id="jrn-pdf-password" class="input" type="password" placeholder="Contract Note PDF Password (e.g. PAN)" style="max-width:250px;font-size:12px;">
+              <span id="jrn-file-status" class="mono" style="font-size:11.5px;color:var(--ink-secondary);">Loaded built-in sample tradebook.</span>
             </div>
 
             <h3 style="margin:16px 0 6px;font-size:14px;font-weight:800;">Behavioral Mistake Diagnostics</h3>
@@ -994,6 +1003,9 @@ function buildSite() {
         copyFile(path.join(dbSrcDir, f), path.join(DIST, 'data/db', f));
       }
     }
+  }
+  if (fs.existsSync(path.join(ROOT, 'src/vendor'))) {
+    fs.cpSync(path.join(ROOT, 'src/vendor'), path.join(DIST, 'assets/vendor'), { recursive: true });
   }
   copyFile(
     path.join(ROOT, 'node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js'),

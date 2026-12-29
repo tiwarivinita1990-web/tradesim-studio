@@ -218,19 +218,154 @@
       }
 
       insightsEl.innerHTML = insights.map((it) => `<div class="insight-card ${it.type}">${it.text}</div>`).join('');
+      lastTradesCache = trades;
     }
+
+    let lastTradesCache = [];
+
+    function reconstructJournalPdfLines(items) {
+      const rows = [];
+      for (const item of items || []) {
+        const s = String(item?.str || '').replace(/\s+/g, ' ').trim();
+        if (!s) continue;
+        const t = Array.isArray(item.transform) ? item.transform : [1, 0, 0, 1, 0, 0];
+        const x = Number(t[4]) || 0;
+        const y = Number(t[5]) || 0;
+        let row = rows.find((r) => Math.abs(r.y - y) <= 3.5);
+        if (!row) {
+          row = { y, cells: [] };
+          rows.push(row);
+        }
+        row.cells.push({ x, str: s });
+      }
+      rows.sort((a, b) => b.y - a.y);
+      return rows.map((r) => {
+        r.cells.sort((a, b) => a.x - b.x);
+        return r.cells.map((c) => c.str).join('  ').trim();
+      });
+    }
+
+    function parseContractNotePdfText(pdfText) {
+      const rows = ['trade_date,order_execution_time,symbol,trade_type,quantity,price'];
+      const directTrades = [];
+      const lines = String(pdfText || '').split('\n');
+      const fallbackDate = (pdfText.match(/\b(\d{4}-\d{2}-\d{2}|\d{2}[-/]\d{2}[-/]\d{4})\b/) || [])[1] || '2026-12-18';
+      const normDate = /^\d{2}[-/]\d{2}[-/]\d{4}$/.test(fallbackDate)
+        ? `${fallbackDate.slice(6, 10)}-${fallbackDate.slice(3, 5)}-${fallbackDate.slice(0, 2)}`
+        : fallbackDate;
+
+      for (const line of lines) {
+        // Match Zerodha/Dhan/Broker contract note row: e.g. "NIFTY26DEC25500CE BUY 65 142.50" or "B NIFTY 100 120.00"
+        const execMatch = line.match(/\b([A-Z0-9&-]{3,28}(?:CE|PE|FUT|EQ)?)\b.*?\b(BUY|SELL|B|S)\b\s+(\d{1,7})\s+(?:₹|Rs\.?)?\s*(\d[\d,]*\.?\d*)/i);
+        if (execMatch) {
+          const sym = execMatch[1].toUpperCase();
+          const side = execMatch[2].toUpperCase().startsWith('B') ? 'buy' : 'sell';
+          const qty = Number(execMatch[3]);
+          const price = Number(String(execMatch[4]).replace(/,/g, ''));
+          if (qty > 0 && price > 0) {
+            const tm = (line.match(/\b(\d{2}:\d{2}(?::\d{2})?)\b/) || [])[1] || '10:15:00';
+            const fullTime = `${normDate}T${tm.length === 5 ? tm + ':00' : tm}`;
+            rows.push(`${normDate},${fullTime},${sym},${side},${qty},${price}`);
+          }
+          continue;
+        }
+        // Fallback summary line: e.g. "2026-12-18 NIFTY +12,450" or "Net MTM Profit 4500"
+        const pnlMatch = line.match(/\b(\d{4}-\d{2}-\d{2})\b.*?([+-]?\d[\d,]*(?:\.\d{1,2})?)\s*$/);
+        if (pnlMatch) {
+          const p = Number(pnlMatch[2].replace(/,/g, ''));
+          if (Number.isFinite(p) && p !== 0) {
+            directTrades.push({ date: pnlMatch[1], timeStr: `${pnlMatch[1]}T10:30:00`, symbol: 'CONTRACT-NOTE', pnl: p });
+          }
+        }
+      }
+
+      if (rows.length > 1) {
+        const matched = parseTradebook(rows.join('\n'));
+        if (matched.length) return matched;
+      }
+      return directTrades;
+    }
+
+    const pdfPwdIn = document.getElementById('jrn-pdf-password');
+    const fileStatusEl = document.getElementById('jrn-file-status');
+    const dlSampleBtn = document.getElementById('jrn-download-sample-btn');
+    const expJsonBtn = document.getElementById('jrn-export-json-btn');
 
     csvIn.addEventListener('change', async () => {
       const f = csvIn.files && csvIn.files[0];
       if (!f) return;
-      const text = await f.text();
-      const trades = parseTradebook(text);
-      if (trades.length) analyzeTrades(trades);
-      csvIn.value = '';
+      try {
+        let trades = [];
+        if (/\.pdf$/i.test(f.name) || f.type === 'application/pdf') {
+          if (fileStatusEl) fileStatusEl.textContent = `Reading Contract Note PDF "${f.name}" locally...`;
+          const base = String(window.__TS_BASE__ || './');
+          const pdfjs = await import(`${base}assets/vendor/pdf.min.mjs`);
+          if (pdfjs.GlobalWorkerOptions) pdfjs.GlobalWorkerOptions.workerSrc = `${base}assets/vendor/pdf.worker.min.mjs`;
+          const buf = await f.arrayBuffer();
+          const pdf = await pdfjs.getDocument({
+            data: new Uint8Array(buf),
+            password: (pdfPwdIn?.value || '').trim() || undefined,
+            standardFontDataUrl: `${base}assets/vendor/standard_fonts/`,
+          }).promise;
+          const pageTexts = [];
+          for (let p = 1; p <= pdf.numPages; p++) {
+            const page = await pdf.getPage(p);
+            const tc = await page.getTextContent();
+            pageTexts.push(reconstructJournalPdfLines(tc.items || []).join('\n'));
+          }
+          trades = parseContractNotePdfText(pageTexts.join('\n'));
+        } else {
+          const text = await f.text();
+          if (text.trim().startsWith('{') || text.trim().startsWith('[')) {
+            const obj = JSON.parse(text);
+            const arr = Array.isArray(obj) ? obj : Array.isArray(obj?.trades) ? obj.trades : [];
+            trades = arr.map((t, i) => ({
+              date: String(t.date || t.trade_date || `Day ${i + 1}`).slice(0, 10),
+              timeStr: t.timeStr || t.order_execution_time || `${t.date || '2026-12-18'}T10:00:00`,
+              symbol: String(t.symbol || 'F&O').toUpperCase(),
+              pnl: Number(t.pnl ?? t.net_pnl ?? 0),
+            })).filter((t) => Number.isFinite(t.pnl));
+          } else {
+            trades = parseTradebook(text);
+          }
+        }
+        if (trades.length) {
+          analyzeTrades(trades);
+          if (fileStatusEl) fileStatusEl.textContent = `Loaded ${trades.length} closed trades locally from "${f.name}".`;
+        } else if (fileStatusEl) {
+          fileStatusEl.textContent = `No closed BUY/SELL matched pairs found inside "${f.name}". Check format or enter PDF password.`;
+        }
+      } catch (err) {
+        if (fileStatusEl) fileStatusEl.textContent = `File read error: ${err?.message || err}`;
+      } finally {
+        csvIn.value = '';
+      }
     });
+
+    if (dlSampleBtn) {
+      dlSampleBtn.addEventListener('click', () => {
+        const csv = generateSampleTradebookCsv();
+        const blob = new Blob([csv], { type: 'text/csv' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'sample-zerodha-tradebook.csv';
+        a.click();
+      });
+    }
+
+    if (expJsonBtn) {
+      expJsonBtn.addEventListener('click', () => {
+        const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), trades: lastTradesCache }, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'tradesim-journal-backup.json';
+        a.click();
+      });
+    }
 
     sampleBtn.addEventListener('click', () => {
       analyzeTrades(parseTradebook(generateSampleTradebookCsv()));
+      if (fileStatusEl) fileStatusEl.textContent = 'Loaded built-in 50-trade sample tradebook.';
     });
 
     window.addEventListener('resize', () => {
